@@ -1,36 +1,17 @@
 from PySide6.QtGui import QColor, QFont, QTextCharFormat
-
-ANSI_NORMAL = {
-    0: "#1e1e1e",
-    1: "#cc3333",
-    2: "#2e8b57",
-    3: "#b8860b",
-    4: "#3366cc",
-    5: "#9933cc",
-    6: "#008b8b",
-    7: "#cccccc",
-}
-
-ANSI_BRIGHT = {
-    0: "#666666",
-    1: "#ff5555",
-    2: "#50fa7b",
-    3: "#f1fa8c",
-    4: "#6699ff",
-    5: "#ff79c6",
-    6: "#8be9fd",
-    7: "#ffffff",
-}
+from src.classes.theme import DARK_SLATE, Theme
 
 
 class AnsiParser:
-    def __init__(self, default_fg: str = "#d4d4d4", default_bg: str = "#121212"):
+    def __init__(self, theme: Theme = DARK_SLATE):
         self._buf = ""
-        self._default_fg = QColor(default_fg)
-        self._default_bg = QColor(default_bg)
+        self.theme = theme
+        self._default_fg = QColor(theme.text_primary)
+        self._default_bg = QColor(theme.base_canvas)
         self._fg = self._default_fg
         self._bg = self._default_bg
         self._bold = False
+
 
     def current_format(self) -> QTextCharFormat:
         fmt = QTextCharFormat()
@@ -53,18 +34,19 @@ class AnsiParser:
             elif code == 22:
                 self._bold = False
             elif 30 <= code <= 37:
-                palette = ANSI_BRIGHT if self._bold else ANSI_NORMAL
+                palette = self.theme.ansi_bright if self._bold else self.theme.ansi_normal
                 self._fg = QColor(palette[code - 30])
             elif code == 39:
                 self._fg = self._default_fg
             elif 40 <= code <= 47:
-                self._bg = QColor(ANSI_NORMAL[code - 40])
+                self._bg = QColor(self.theme.ansi_normal[code - 40])
             elif code == 49:
                 self._bg = self._default_bg
             elif 90 <= code <= 97:
-                self._fg = QColor(ANSI_BRIGHT[code - 90])
+                self._fg = QColor(self.theme.ansi_bright[code - 90])
             elif 100 <= code <= 107:
-                self._bg = QColor(ANSI_BRIGHT[code - 100])
+                self._bg = QColor(self.theme.ansi_bright[code - 100])
+                
 
     def parse(self, text: str) -> list[tuple[str, QTextCharFormat]]:
         data = self._buf + text
@@ -103,3 +85,14 @@ class AnsiParser:
             chunks.append(("".join(plain), self.current_format()))
 
         return chunks
+    
+    def set_theme(self, theme: Theme):
+        was_default_fg = self._fg == self._default_fg
+        was_default_bg = self._bg == self._default_bg
+        self.theme = theme
+        self._default_fg = QColor(theme.text_primary)
+        self._default_bg = QColor(theme.base_canvas)
+        if was_default_fg:
+            self._fg = self._default_fg
+        if was_default_bg:
+            self._bg = self._default_bg

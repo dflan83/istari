@@ -1,46 +1,11 @@
 from dataclasses import dataclass
 from pathlib import Path
 
-
-def _parse_args(text: str) -> list[str]:
-    """Parse CMUD-style braced {arg} tokens (supporting nested braces) and bare words."""
-    args: list[str] = []
-    i = 0
-    n = len(text)
-    while i < n:
-        while i < n and text[i].isspace():
-            i += 1
-        if i >= n:
-            break
-        if text[i] == "{":
-            depth = 1
-            start = i + 1
-            i += 1
-            while i < n and depth > 0:
-                if text[i] == "{":
-                    depth += 1
-                elif text[i] == "}":
-                    depth -= 1
-                i += 1
-            if depth == 0:
-                args.append(text[start : i - 1])
-            else:
-                args.append(text[start:])
-        else:
-            start = i
-            while i < n and not text[i].isspace():
-                i += 1
-            args.append(text[start:i])
-    return args
+from src.classes.classes import ClassManager, normalize_class_path, parse_args
 
 
 def _parse_oneshot(value: str) -> bool:
     return value.strip().lower() in {"1", "true", "yes", "on", "oneshot"}
-
-
-def _safe_folder_name(group: str) -> str:
-    cleaned = "".join(ch for ch in group.strip() if ch.isalnum() or ch in ("_", "-"))
-    return cleaned or "always"
 
 
 @dataclass
@@ -53,45 +18,61 @@ class Alias:
 
 
 class AliasManager:
-    def __init__(self, aliases_dir: Path | None = None, max_depth: int = 10):
+    def __init__(
+        self,
+        aliases_dir: Path | None = None,
+        max_depth: int = 10,
+        classes: ClassManager | None = None,
+    ):
         self._aliases: dict[str, Alias] = {}
         self.aliases_dir = Path(aliases_dir) if aliases_dir is not None else None
         self.max_depth = max_depth
+        self.classes = classes
         if self.aliases_dir is not None:
             self.load_all()
 
     def _class_file(self, group: str) -> Path:
         assert self.aliases_dir is not None
-        return self.aliases_dir / _safe_folder_name(group) / "aliases.txt"
+        norm = normalize_class_path(group)
+        return self.aliases_dir.joinpath(*norm.split("/"), "aliases.txt")
+
+    def _register_class(self, group: str) -> str:
+        norm = normalize_class_path(group)
+        if self.classes is not None:
+            self.classes.ensure_exists(norm)
+        return norm
 
     def load_all(self):
         if self.aliases_dir is None:
             return
         always_dir = self.aliases_dir / "always"
         always_dir.mkdir(parents=True, exist_ok=True)
-        for path in sorted(self.aliases_dir.glob("*/aliases.txt")):
-            folder_group = path.parent.name
+        self._register_class("always")
+        for path in sorted(self.aliases_dir.rglob("aliases.txt")):
+            rel_parts = path.parent.relative_to(self.aliases_dir).parts
+            folder_group = normalize_class_path("/".join(rel_parts)) if rel_parts else "always"
+            self._register_class(folder_group)
             active_group = folder_group
             for raw_line in path.read_text(encoding="utf-8").splitlines():
                 line = raw_line.strip()
                 if not line or line.startswith("//"):
                     continue
                 if line.lower().startswith("#class "):
-                    cls_tokens = _parse_args(line[7:].strip())
+                    cls_tokens = parse_args(line[7:].strip())
                     if not cls_tokens or cls_tokens[0] == "0":
                         active_group = folder_group
                     else:
-                        active_group = _safe_folder_name(cls_tokens[0])
+                        active_group = self._register_class(cls_tokens[0])
                     continue
                 if line.lower().startswith("#alias "):
                     line = line[7:].strip()
-                tokens = _parse_args(line)
+                tokens = parse_args(line)
                 if len(tokens) < 2:
                     continue
                 name = tokens[0].strip().lower()
                 body = tokens[1].strip()
                 group = (
-                    _safe_folder_name(tokens[2])
+                    self._register_class(tokens[2])
                     if len(tokens) >= 3
                     else active_group
                 )
@@ -107,12 +88,12 @@ class AliasManager:
     def _save_group(self, group: str):
         if self.aliases_dir is None:
             return
-        folder = _safe_folder_name(group)
-        target = self._class_file(folder)
+        norm = normalize_class_path(group)
+        target = self._class_file(norm)
         target.parent.mkdir(parents=True, exist_ok=True)
         lines = []
         for alias in sorted(self._aliases.values(), key=lambda a: a.name):
-            if alias.group != folder or alias.oneshot:
+            if alias.group != norm or alias.oneshot:
                 continue
             lines.append(f"#alias {{{alias.name}}} {{{alias.body}}} {{{alias.group}}}")
         target.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
@@ -125,7 +106,7 @@ class AliasManager:
         oneshot: bool = False,
     ) -> Alias:
         key = name.strip().lower()
-        clean_group = _safe_folder_name(group)
+        clean_group = self._register_class(group)
         previous = self._aliases.get(key)
         alias = Alias(
             name=key,
@@ -149,21 +130,19 @@ class AliasManager:
             self._save_group(removed.group)
         return True
 
-    def set_group_enabled(self, group: str, enabled: bool) -> int:
-        folder = _safe_folder_name(group)
-        count = 0
-        for alias in self._aliases.values():
-            if alias.group == folder:
-                alias.enabled = enabled
-                count += 1
-        return count
-
     def list_aliases(self, group: str | None = None) -> list[Alias]:
         items = self._aliases.values()
         if group is not None:
-            folder = _safe_folder_name(group)
-            items = (a for a in items if a.group == folder)
+            norm = normalize_class_path(group)
+            items = (a for a in items if a.group == norm)
         return sorted(items, key=lambda a: (a.group, a.name))
+
+    def _is_alias_active(self, alias: Alias) -> bool:
+        if not alias.enabled:
+            return False
+        if self.classes is not None and not self.classes.is_enabled(alias.group):
+            return False
+        return True
 
     def handle_command(self, line: str) -> tuple[bool, str]:
         stripped = line.strip()
@@ -178,7 +157,7 @@ class AliasManager:
                 flags = []
                 if a.oneshot:
                     flags.append("oneshot")
-                if not a.enabled:
+                if not self._is_alias_active(a):
                     flags.append("disabled")
                 suffix = f" ({', '.join(flags)})" if flags else ""
                 rows.append(f"  [{a.group}] {{{a.name}}} {{{a.body}}}{suffix}")
@@ -186,7 +165,7 @@ class AliasManager:
 
         if lower.startswith("#alias "):
             rest = stripped[7:].strip()
-            tokens = _parse_args(rest)
+            tokens = parse_args(rest)
             if not tokens:
                 return True, "[Aliases] Usage: #alias {name} {command} {class} {oneshot}"
 
@@ -213,7 +192,7 @@ class AliasManager:
 
         if lower.startswith("#unalias "):
             rest = stripped[9:].strip()
-            tokens = _parse_args(rest)
+            tokens = parse_args(rest)
             target = tokens[0] if tokens else rest
             if self.remove(target):
                 return True, f"[Aliases] Removed: {target}"
@@ -237,7 +216,7 @@ class AliasManager:
         rest = parts[1] if len(parts) > 1 else ""
 
         alias = self._aliases.get(head)
-        if not alias or not alias.enabled or head in seen:
+        if not alias or not self._is_alias_active(alias) or head in seen:
             return [stripped]
 
         if alias.oneshot:

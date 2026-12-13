@@ -1,14 +1,16 @@
 from pathlib import Path
 import sys
 from PySide6.QtCore import Signal
-from PySide6.QtGui import QFont, QTextCursor
+from PySide6.QtGui import QActionGroup, QFont, QTextCursor
 from PySide6.QtWidgets import (
     QApplication,
     QHBoxLayout,
     QLineEdit,
     QMainWindow,
+    QMenu,
     QPushButton,
     QTextEdit,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -16,25 +18,36 @@ from PySide6.QtWidgets import (
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-    
+
 from src.classes.alias import AliasManager
 from src.classes.ansi import AnsiParser
+from src.classes.classes import ClassManager
 from src.classes.cmdparser import CmdParser
 from src.classes.history import HistoryLineEdit
 from src.classes.telnet import MudThread
+from src.classes.theme import DARK_SLATE, THEMES, Theme
 
 
 class MudClient(QMainWindow):
     commandEntered = Signal(str)
 
-    def __init__(self, host: str, port: int, aliases_dir: Path | None = None):
+    def __init__(
+        self,
+        host: str,
+        port: int,
+        aliases_dir: Path | None = None,
+        theme: Theme = DARK_SLATE,
+    ):
         super().__init__()
         print(f"[DEBUG] MudClient aliases_dir={aliases_dir!r}")
         self.host = host
         self.port = port
-        self.aliases = AliasManager(aliases_dir=aliases_dir)
-        self.cmd_parser = CmdParser(self.aliases)
-        self.ansi = AnsiParser()
+        self.theme = theme
+        state_file = aliases_dir.parent / "classes.txt" if aliases_dir is not None else None
+        self.classes = ClassManager(state_file=state_file)
+        self.aliases = AliasManager(aliases_dir=aliases_dir, classes=self.classes)
+        self.cmd_parser = CmdParser(self.aliases, classes=self.classes)
+        self.ansi = AnsiParser(self.theme)
         self._local_echo = True
         self.initUI()
 
@@ -42,16 +55,41 @@ class MudClient(QMainWindow):
         self.setWindowTitle(f"Istari - {self.host}:{self.port}")
         self.setGeometry(100, 100, 760, 520)
 
+        self.menuButton = QToolButton(self)
+        self.menuButton.setObjectName("menuButton")
+        self.menuButton.setText("☰")
+        self.menuButton.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+
+        mainMenu = QMenu(self)
+        themeMenu = mainMenu.addMenu("Theme")
+        themeGroup = QActionGroup(self)
+        themeGroup.setExclusive(True)
+
+        for label, theme_obj in THEMES.items():
+            action = themeMenu.addAction(label)
+            action.setCheckable(True)
+            action.setChecked(theme_obj == self.theme)
+            action.triggered.connect(
+                lambda checked, t=theme_obj: checked and self.applyTheme(t)
+            )
+            themeGroup.addAction(action)
+
+        self.menuButton.setMenu(mainMenu)
+
         topBar = QHBoxLayout()
+        topBar.addWidget(self.menuButton)
         topBar.addStretch()
 
         self.minButton = QPushButton("Minimize", self)
+        self.minButton.setObjectName("windowControl")
         self.minButton.clicked.connect(self.showMinimized)
 
         self.maxButton = QPushButton("Maximize", self)
+        self.maxButton.setObjectName("windowControl")
         self.maxButton.clicked.connect(self.toggleMaximize)
 
         self.quitButton = QPushButton("Quit", self)
+        self.quitButton.setObjectName("quitButton")
         self.quitButton.clicked.connect(self.close)
 
         topBar.addWidget(self.minButton)
@@ -63,13 +101,12 @@ class MudClient(QMainWindow):
         mono.setPointSize(10)
 
         self.textEdit = QTextEdit(self)
+        self.textEdit.setObjectName("mudOutput")
         self.textEdit.setReadOnly(True)
         self.textEdit.setFont(mono)
-        self.textEdit.setStyleSheet(
-            "QTextEdit { background-color: #121212; color: #d4d4d4; }"
-        )
 
         self.commandLineEdit = HistoryLineEdit(self, max_history=100)
+        self.commandLineEdit.setObjectName("commandInput")
         self.commandLineEdit.setFont(mono)
         self.commandLineEdit.returnPressed.connect(self.sendCommand)
 
@@ -83,8 +120,15 @@ class MudClient(QMainWindow):
         layout.addWidget(self.sendButton)
 
         container = QWidget(self)
+        container.setObjectName("centralContainer")
         container.setLayout(layout)
         self.setCentralWidget(container)
+        self.setStyleSheet(self.theme.stylesheet())
+
+    def applyTheme(self, theme: Theme):
+        self.theme = theme
+        self.ansi.set_theme(theme)
+        self.setStyleSheet(theme.stylesheet())
 
     def toggleMaximize(self):
         if self.isMaximized():
@@ -124,6 +168,7 @@ class MudClient(QMainWindow):
         self.textEdit.setTextCursor(cursor)
         self.textEdit.ensureCursorVisible()
 
+
 if __name__ == "__main__":
     import configparser
 
@@ -161,5 +206,3 @@ if __name__ == "__main__":
     app.aboutToQuit.connect(mud_thread.stop)
     mud_thread.start()
     sys.exit(app.exec())
-
-
