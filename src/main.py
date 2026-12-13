@@ -30,6 +30,13 @@ from src.classes.theme import DARK_SLATE, THEMES, Theme
 from src.classes.trigger import TriggerManager
 
 
+def _format_exits(exits: list[tuple[str, str]]) -> str:
+    return ", ".join(
+        direction if exit_type == "walk" else f"{direction} [{exit_type}]"
+        for direction, exit_type in exits
+    )
+
+
 class TitleBar(QWidget):
     def __init__(self, parent: QMainWindow):
         super().__init__(parent)
@@ -51,7 +58,6 @@ class TitleBar(QWidget):
             return
         super().mouseDoubleClickEvent(event)
 
-
 class MudClient(QMainWindow):
     commandEntered = Signal(str)
 
@@ -63,11 +69,12 @@ class MudClient(QMainWindow):
         theme: Theme = DARK_SLATE,
     ):
         super().__init__()
-        print(f"[DEBUG] MudClient aliases_dir={aliases_dir!r}")
         self.setWindowFlag(Qt.WindowType.FramelessWindowHint)
         self.host = host
         self.port = port
         self.theme = theme
+        self.room_short: str = ""
+        self.room_exits: list[tuple[str, str]] = []
         state_file = (
             aliases_dir.parent / "classes.istar" if aliases_dir is not None else None
         )
@@ -215,7 +222,6 @@ class MudClient(QMainWindow):
 
     def sendCommand(self):
         raw = self.commandLineEdit.text()
-        print(f"[DEBUG] sendCommand raw={raw!r} local_echo={self._local_echo!r}")
         self.commandLineEdit.clear()
 
         record, feedback, to_send = self.cmd_parser.parse(raw, self._local_echo)
@@ -297,10 +303,15 @@ if __name__ == "__main__":
     app = QApplication(sys.argv)
     mud_client = MudClient(host, port, aliases_dir=aliases_dir)
     mud_client.show()
-
     mud_thread = MudThread(host, port)
     mud_thread.newMessage.connect(mud_client.appendOutput)
     mud_thread.echoChanged.connect(mud_client.setLocalEcho)
+    mud_thread.roomShortChanged.connect(
+        lambda short: setattr(mud_client, "room_short", short)
+    )
+    mud_thread.roomExitsChanged.connect(
+        lambda exits: setattr(mud_client, "room_exits", dict(exits))
+    )
     mud_client.commandEntered.connect(mud_thread.sendMessage)
     app.aboutToQuit.connect(mud_thread.stop)
     mud_thread.start()

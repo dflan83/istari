@@ -1,6 +1,8 @@
 import socket
 from PySide6.QtCore import QThread, Signal
+from src.classes.mxp import MxpParser
 
+OPT_MXP = 91
 IAC = 255
 DONT = 254
 DO = 253
@@ -9,7 +11,6 @@ WILL = 251
 SB = 250
 SE = 240
 OPT_ECHO = 1
-
 
 class TelnetParser:
     def __init__(self, send_raw, on_echo_change):
@@ -61,11 +62,17 @@ class TelnetParser:
             self.send_raw(bytes([IAC, DONT, opt]))
         elif cmd == DO:
             self.send_raw(bytes([IAC, WONT, opt]))
-
+        elif opt == OPT_MXP and cmd == WILL:
+            self.send_raw(bytes([IAC, DO, OPT_MXP]))
+        elif opt == OPT_MXP and cmd == DO:
+            self.send_raw(bytes([IAC, WILL, OPT_MXP]))
+            self.send_raw(bytes([IAC, SB, OPT_MXP, IAC, SE]))
 
 class MudThread(QThread):
     newMessage = Signal(str)
     echoChanged = Signal(bool)
+    roomShortChanged = Signal(str)
+    roomExitsChanged = Signal(list)
 
     def __init__(self, host: str, port: int):
         super().__init__()
@@ -103,6 +110,7 @@ class MudThread(QThread):
     def run(self):
         self.newMessage.emit(f"Connecting to {self.host}:{self.port}...\n")
         parser = TelnetParser(self.sendRaw, self.echoChanged.emit)
+        mxp = MxpParser(self.sendRaw)
         try:
             with socket.create_connection((self.host, self.port), timeout=10) as sock:
                 self.sock = sock
@@ -119,9 +127,18 @@ class MudThread(QThread):
                     cleaned = parser.feed(data)
                     if cleaned:
                         text = cleaned.decode("latin-1").replace("\r\n", "\n")
-                        self.newMessage.emit(text)
+                        last_exits = list(mxp.room_exits)
+                        plain, events = mxp.feed(text)
+                        for ev in events:
+                            if ev.kind == "room_short":
+                                self.roomShortChanged.emit(ev.attrs["text"])
+                        if mxp.room_exits != last_exits:
+                            self.roomExitsChanged.emit(list(mxp.room_exits))
+                        if plain:
+                            self.newMessage.emit(plain)
         except OSError as exc:
             if self._running:
                 self.newMessage.emit(f"\n[Connection error: {exc}]\n")
         finally:
             self.sock = None
+
