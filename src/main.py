@@ -1,6 +1,6 @@
 from pathlib import Path
 import sys
-from PySide6.QtCore import Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QActionGroup, QFont, QTextCursor
 from PySide6.QtWidgets import (
     QApplication,
@@ -28,6 +28,26 @@ from src.classes.history import HistoryLineEdit
 from src.classes.telnet import MudThread
 from src.classes.theme import DARK_SLATE, THEMES, Theme
 
+class TitleBar(QWidget):
+    def __init__(self, parent: QMainWindow):
+        super().__init__(parent)
+        self.setObjectName("titleBar")
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            handle = self.window().windowHandle()
+            if handle is not None:
+                handle.startSystemMove()
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseDoubleClickEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.window().toggleMaximize()
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
 
 class MudClient(QMainWindow):
     commandEntered = Signal(str)
@@ -44,6 +64,7 @@ class MudClient(QMainWindow):
         self.host = host
         self.port = port
         self.theme = theme
+        self.setWindowFlag(Qt.WindowType.FramelessWindowHint)
         state_file = aliases_dir.parent / "classes.istar" if aliases_dir is not None else None
         self.classes = ClassManager(state_file=state_file)
         self.aliases = AliasManager(aliases_dir=aliases_dir, classes=self.classes)
@@ -78,6 +99,7 @@ class MudClient(QMainWindow):
         self.menuButton.setMenu(mainMenu)
 
         topBar = QHBoxLayout()
+        topBar.setContentsMargins(6, 4, 6, 4)
         topBar.addWidget(self.menuButton)
         topBar.addStretch()
 
@@ -105,6 +127,9 @@ class MudClient(QMainWindow):
         topBar.addWidget(self.maxButton)
         topBar.addWidget(self.quitButton)
 
+        titleBar = TitleBar(self)
+        titleBar.setLayout(topBar)
+
         mono = QFont("Monospace")
         mono.setStyleHint(QFont.StyleHint.TypeWriter)
         mono.setPointSize(10)
@@ -123,7 +148,8 @@ class MudClient(QMainWindow):
         self.sendButton.clicked.connect(self.sendCommand)
 
         layout = QVBoxLayout()
-        layout.addLayout(topBar)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(titleBar)
         layout.addWidget(self.textEdit)
         layout.addWidget(self.commandLineEdit)
         layout.addWidget(self.sendButton)
@@ -141,14 +167,20 @@ class MudClient(QMainWindow):
 
     def toggleMaximize(self):
         style = self.style()
+        container = self.centralWidget()
         if self.isMaximized():
             self.showNormal()
             self.maxButton.setIcon(style.standardIcon(QStyle.StandardPixmap.SP_TitleBarMaxButton))
             self.maxButton.setToolTip("Maximize")
+            container.setProperty("maximized", False)
         else:
             self.showMaximized()
             self.maxButton.setIcon(style.standardIcon(QStyle.StandardPixmap.SP_TitleBarNormalButton))
             self.maxButton.setToolTip("Restore")
+            container.setProperty("maximized", True)
+        style.unpolish(container)
+        style.polish(container)
+
 
     def setLocalEcho(self, enabled: bool):
         self._local_echo = enabled

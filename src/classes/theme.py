@@ -17,9 +17,19 @@ class Theme:
 
     def stylesheet(self) -> str:
         return f"""
-QMainWindow, QWidget#centralContainer {{
+QMainWindow {{
     background-color: {self.panel_surface};
     color: {self.text_primary};
+}}
+
+QWidget#centralContainer {{
+    background-color: {self.panel_surface};
+    color: {self.text_primary};
+    border: 1px solid {self.border};
+}}
+
+QWidget#centralContainer[maximized="true"] {{
+    border: none;
 }}
 
 QTextEdit#mudOutput {{
