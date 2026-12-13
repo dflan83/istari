@@ -1,6 +1,6 @@
 Istari
 
-A lightweight Python/PySide6 MUD client with ANSI rendering, MXP support (including The Two Towers room short and typed exit parsing), themes, and nested classes, aliases, and triggers backed by .istar files.
+A lightweight Python/PySide6 MUD client with ANSI rendering, MXP support (including The Two Towers room short and typed exit parsing), themes, an optional side-by-side AutoMap panel, and nested classes, aliases, and triggers backed by .istar files.
 
 Requirements
 
@@ -34,7 +34,7 @@ ini
 host = example.mud.org
 port = 4000
 Use code with caution.
-For example, a profile at muds/t2t/mud.cfg can be launched using t2t. Profile-specific data (classes.istar, aliases/, and triggers/) is stored under muds/<mud_name>/.
+For example, a profile at muds/t2t/mud.cfg is launched with t2t. Profile data (classes.istar, aliases/, aliases.istar, triggers/, and triggers.istar) lives under muds/<mud_name>/.
 
 Running
 
@@ -46,7 +46,53 @@ Or connect directly by host and port (without a profile directory):
 bash
 python3 src/main.py <host> <port>
 Use code with caution.
-If running from the parent directory containing the istari/ folder (as with python3 istari/src/main.py t2t), keep your virtual environment activated before launching.
+If running from the parent directory containing istari/ (for example python3 istari/src/main.py t2t), keep your virtual environment activated before launching.
+
+Aliases, Triggers, and Classes
+
+Istari uses CMUD-style commands backed by .istar files (aliases.istar, triggers.istar, and classes.istar), with legacy read fallback for aliases.txt. Nested classes use / or | as separators (for example combat/healing), and an item only fires when its class and every ancestor class are enabled. Items without an explicit class live under always.
+
+Creating an Alias
+
+Create a command shorthand using #alias:
+text
+#alias {kk} {kill orc}
+Use code with caution.
+To assign the alias directly to a class (including a nested path), prefix or target the class:
+text
+#class combat/offense
+#alias {kk} {kill orc}
+Use code with caution.
+
+Creating a Trigger
+
+Match incoming plain-text MUD output and run a command or alias using #trigger:
+text
+#trigger {You are hungry.} {eat bread}
+Use code with caution.
+To place a trigger inside a specific class when creating it, switch to that class first:
+text
+#class survival/food
+#trigger {You are hungry.} {eat bread}
+Use code with caution.
+
+Managing Classes (Enable, Disable, Add, and Remove)
+
+• Select or create a class:text
+#class combat/healing
+Use code with caution.
+• Enable a class (#t+):text
+#t+ combat/healing
+Use code with caution.
+• Disable a class (#t-): Disabling a parent class prevents items in its child classes from firing until the parent is re-enabled.text
+#t- combat
+Use code with caution.
+• Remove an item from its class without deleting it (#unclass): Moves the alias or trigger back to always.text
+#unclass kk
+Use code with caution.
+• Delete a class and its items (#delclass): Removes the class along with the aliases and triggers inside it.text
+#delclass combat/healing
+Use code with caution.
 
 Troubleshooting
 
