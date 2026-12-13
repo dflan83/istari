@@ -129,10 +129,14 @@ class MudThread(QThread):
                         text = cleaned.decode("latin-1").replace("\r\n", "\n")
                         last_exits = list(mxp.room_exits)
                         plain, events = mxp.feed(text)
+                        saw_room = False
                         for ev in events:
                             if ev.kind == "room_short":
+                                saw_room = True
                                 self.roomShortChanged.emit(ev.attrs["text"])
-                        if mxp.room_exits != last_exits:
+                        if mxp.room_exits and (
+                            saw_room or mxp.room_exits != last_exits
+                        ):
                             self.roomExitsChanged.emit(list(mxp.room_exits))
                         if plain:
                             self.newMessage.emit(plain)

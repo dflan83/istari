@@ -1,7 +1,7 @@
 from pathlib import Path
 import sys
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QActionGroup, QColor, QFont, QTextCursor
+from PySide6.QtGui import QActionGroup, QColor, QFont, QIntValidator, QTextCursor
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
@@ -58,13 +58,25 @@ class TitleBar(QWidget):
 
 
 class OptionsDialog(QDialog):
-    def __init__(self, clear_on_send: bool, parent: QWidget | None = None):
+    def __init__(
+        self,
+        clear_on_send: bool,
+        buffer_lines: int,
+        parent: QWidget | None = None,
+    ):
         super().__init__(parent)
         self.setWindowTitle("Options")
 
         self.clearOnSendRadio = QRadioButton("Clear command line on send", self)
         self.clearOnSendRadio.setAutoExclusive(False)
         self.clearOnSendRadio.setChecked(clear_on_send)
+
+        bufferRow = QHBoxLayout()
+        bufferLabel = QLabel("# of lines to keep in buffer:", self)
+        self.bufferLinesEdit = QLineEdit(str(buffer_lines), self)
+        self.bufferLinesEdit.setValidator(QIntValidator(1, 10000, self))
+        bufferRow.addWidget(bufferLabel)
+        bufferRow.addWidget(self.bufferLinesEdit)
 
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok
@@ -76,10 +88,17 @@ class OptionsDialog(QDialog):
 
         layout = QVBoxLayout(self)
         layout.addWidget(self.clearOnSendRadio)
+        layout.addLayout(bufferRow)
         layout.addWidget(buttons)
 
     def clear_on_send(self) -> bool:
         return self.clearOnSendRadio.isChecked()
+
+    def buffer_lines(self) -> int:
+        text = self.bufferLinesEdit.text().strip()
+        if not text:
+            return 1
+        return max(1, min(10000, int(text)))
 
 class MudClient(QMainWindow):
     commandEntered = Signal(str)
@@ -97,6 +116,7 @@ class MudClient(QMainWindow):
         self.port = port
         self.theme = theme
         self.clear_on_send = False
+        self.buffer_lines = 1000
         self.room_short: str = ""
         self.room_exits: dict[str, str] = {}
         state_file = (
@@ -207,6 +227,7 @@ class MudClient(QMainWindow):
         self.textEdit.setObjectName("mudOutput")
         self.textEdit.setReadOnly(True)
         self.textEdit.setFont(mono)
+        self.textEdit.document().setMaximumBlockCount(self.buffer_lines)
 
         self.commandLineEdit = HistoryLineEdit(self, max_history=100)
         self.commandLineEdit.setObjectName("commandInput")
@@ -255,9 +276,11 @@ class MudClient(QMainWindow):
         self.autoMapPanel.apply_theme(theme)
 
     def openOptions(self):
-        dialog = OptionsDialog(self.clear_on_send, self)
+        dialog = OptionsDialog(self.clear_on_send, self.buffer_lines, self)
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self.clear_on_send = dialog.clear_on_send()
+            self.buffer_lines = dialog.buffer_lines()
+            self.textEdit.document().setMaximumBlockCount(self.buffer_lines)
 
     def toggleAutoMap(self, visible: bool):
         self.autoMapPanel.setVisible(visible)
@@ -320,7 +343,9 @@ class MudClient(QMainWindow):
         self.textEdit.ensureCursorVisible()
 
         if plain_parts:
-            for fired in self.triggers.process_text("".join(plain_parts)):
+            plain_text = "".join(plain_parts)
+            self.autoMapPanel.handle_output_line(plain_text)
+            for fired in self.triggers.process_text(plain_text):
                 self._echoLine(f"[trigger] {fired}", self.theme.accent)
                 _, feedback, to_send = self.cmd_parser.parse(fired, True)
                 if feedback:
@@ -352,6 +377,8 @@ if __name__ == "__main__":
     import configparser
 
     aliases_dir: Path | None = None
+    map_dir: Path | None = None
+    map_name = "map"
     if len(sys.argv) == 2:
         profile = sys.argv[1]
         cfg_path = ROOT / "muds" / profile / "mud.cfg"
@@ -363,6 +390,8 @@ if __name__ == "__main__":
         host = cfg.get("connection", "host")
         port = cfg.getint("connection", "port")
         aliases_dir = ROOT / "muds" / profile / "aliases"
+        map_dir = ROOT / "muds" / profile / "map"
+        map_name = profile
     elif len(sys.argv) == 3:
         host = sys.argv[1]
         try:
@@ -376,17 +405,35 @@ if __name__ == "__main__":
 
     app = QApplication(sys.argv)
     mud_client = MudClient(host, port, aliases_dir=aliases_dir)
+    if map_dir is not None:
+        mud_client.autoMapPanel.default_dir = map_dir
+    mud_client.autoMapPanel.default_map_name = map_name
+    mud_client.autoMapPanel.send_command = mud_client.commandEntered.emit
     mud_client.show()
     mud_thread = MudThread(host, port)
     mud_thread.newMessage.connect(mud_client.appendOutput)
     mud_thread.echoChanged.connect(mud_client.setLocalEcho)
-    mud_thread.roomShortChanged.connect(
-        lambda short: setattr(mud_client, "room_short", short)
-    )
-    mud_thread.roomExitsChanged.connect(
-        lambda exits: setattr(mud_client, "room_exits", dict(exits))
-    )
+
+    def _on_room_short(short: str) -> None:
+        mud_client.room_short = short
+        mud_client.autoMapPanel.on_room_updated(short, mud_client.room_exits)
+
+    def _on_room_exits(exits) -> None:
+        exits_copy: dict[str, str] = {}
+        for direction, exit_type in exits:
+            kind = (exit_type or "walk").lower()
+            if exits_copy.get(direction) == "walk":
+                continue
+            exits_copy[direction] = kind
+        mud_client.room_exits = exits_copy
+        mud_client.autoMapPanel.record_exits(exits_copy)
+
+
+    mud_thread.roomShortChanged.connect(_on_room_short)
+    mud_thread.roomExitsChanged.connect(_on_room_exits)
+
     mud_client.commandEntered.connect(mud_thread.sendMessage)
+    mud_client.commandEntered.connect(mud_client.autoMapPanel.queue_command)
     app.aboutToQuit.connect(mud_thread.stop)
     mud_thread.start()
     sys.exit(app.exec())

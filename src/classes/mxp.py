@@ -288,14 +288,17 @@ class MxpParser:
                     tag=tag,
                     attrs={"HREF": "l", "HINT": "look", "EXPIRE": "room_exits"},
                 )
-            self._in_room_short = False
-            self.room_short = html.unescape("".join(self._room_short_parts)).strip()
-            self._room_short_parts = []
-            return MxpEvent(
-                kind="room_short",
-                tag=tag,
-                attrs={"text": self.room_short},
-            )
+            if self._in_room_short:
+                self._in_room_short = False
+                self.room_short = html.unescape("".join(self._room_short_parts)).strip()
+                self._room_short_parts = []
+            if self.room_short:
+                return MxpEvent(
+                    kind="room_short",
+                    tag=tag,
+                    attrs={"text": self.room_short},
+                )
+            return None
 
         if tag in _EXIT_TYPES and not closing:
             if self._in_room_short:
