@@ -1,5 +1,8 @@
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+
+ClassItemHook = Callable[[str], int]
 
 
 def parse_args(text: str) -> list[str]:
@@ -55,7 +58,7 @@ def ancestor_paths(path: str) -> list[str]:
 class ClassEntry:
     path: str
     enabled: bool = True
-    startup: str | None = None  # None, "enable", or "disable"
+    startup: str | None = None  # None, "enable", "disable", or "remove"
 
 
 class ClassManager:
@@ -64,8 +67,19 @@ class ClassManager:
         self._classes: dict[str, ClassEntry] = {
             "always": ClassEntry(path="always", enabled=True)
         }
+        self._on_unclass: list[ClassItemHook] = []
+        self._on_delclass: list[ClassItemHook] = []
         if self.state_file is not None:
             self.load()
+
+    def register_item_hooks(
+        self,
+        *,
+        on_unclass: ClassItemHook,
+        on_delclass: ClassItemHook,
+    ):
+        self._on_unclass.append(on_unclass)
+        self._on_delclass.append(on_delclass)
 
     def ensure_exists(self, group: str) -> str:
         """Register `group` and its parent folders if not already known."""
@@ -103,7 +117,7 @@ class ClassManager:
 
         entry = self._classes[norm]
         entry.enabled = enabled
-        if startup in ("enable", "disable"):
+        if startup in ("enable", "disable", "remove"):
             entry.startup = startup
         self.save()
 
@@ -114,6 +128,7 @@ class ClassManager:
     def load(self):
         if self.state_file is None or not self.state_file.is_file():
             return
+        removed_any = False
         for raw_line in self.state_file.read_text(encoding="utf-8").splitlines():
             line = raw_line.strip()
             if not line or line.startswith("//"):
@@ -133,12 +148,17 @@ class ClassManager:
                     entry.enabled = True
                 elif low == "0":
                     entry.enabled = False
-                elif low in ("enable", "disable"):
+                elif low in ("enable", "disable", "remove"):
                     entry.startup = low
-            if entry.startup == "enable":
+            if entry.startup == "remove":
+                self._classes.pop(norm, None)
+                removed_any = True
+            elif entry.startup == "enable":
                 entry.enabled = True
             elif entry.startup == "disable":
                 entry.enabled = False
+        if removed_any:
+            self.save()
 
     def save(self):
         if self.state_file is None:
@@ -170,7 +190,7 @@ class ClassManager:
         if lower.startswith("#class "):
             tokens = parse_args(stripped[7:].strip())
             if not tokens:
-                return True, "[Class] Usage: #class {path} [1|0|enable|disable]"
+                return True, "[Class] Usage: #class {path} [1|0|enable|disable|remove]"
             target = normalize_class_path(tokens[0])
             if len(tokens) == 1:
                 self.ensure_exists(target)
@@ -186,7 +206,7 @@ class ClassManager:
                     enabled = True
                 elif low == "0":
                     enabled = False
-                elif low in ("enable", "disable"):
+                elif low in ("enable", "disable", "remove"):
                     startup = low
             _, msg = self.set_enabled(target, enabled, create=True, startup=startup)
             return True, msg
@@ -199,4 +219,30 @@ class ClassManager:
             _, msg = self.set_enabled(tokens[0], enabled, create=False)
             return True, msg
 
+        if lower.startswith("#unclass ") or lower.startswith("#delclass "):
+            is_del = lower.startswith("#delclass ")
+            prefix_len = 10 if is_del else 9
+            tokens = parse_args(stripped[prefix_len:].strip())
+            if not tokens:
+                cmd = "#delclass" if is_del else "#unclass"
+                return True, f"[Class] Usage: {cmd} {{path}}"
+            target = normalize_class_path(tokens[0])
+            if target == "always":
+                return True, "[Class] 'always' cannot be removed."
+            if target not in self._classes:
+                return True, f"[Class] '{target}' does not exist."
+            to_drop = [
+                path
+                for path in self._classes
+                if path == target or path.startswith(f"{target}/")
+            ]
+            for path in to_drop:
+                del self._classes[path]
+            self.save()
+            hooks = self._on_delclass if is_del else self._on_unclass
+            affected = sum(hook(target) for hook in hooks)
+            label = "Deleted" if is_del else "Removed"
+            return True, f"[Class] {label}: {target} ({affected} item(s) affected)"
+
         return False, ""
+

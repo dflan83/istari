@@ -17,9 +17,19 @@ class Theme:
 
     def stylesheet(self) -> str:
         return f"""
-QMainWindow, QWidget#centralContainer {{
+QMainWindow {{
     background-color: {self.panel_surface};
     color: {self.text_primary};
+}}
+
+QWidget#centralContainer {{
+    background-color: {self.panel_surface};
+    color: {self.text_primary};
+    border: 1px solid {self.border};
+}}
+
+QWidget#centralContainer[maximized="true"] {{
+    border: none;
 }}
 
 QTextEdit#mudOutput {{
@@ -66,7 +76,8 @@ QPushButton#windowControl, QPushButton#quitButton {{
     background-color: transparent;
     color: {self.text_muted};
     border: none;
-    padding: 4px 10px;
+    border-radius: 4px;
+    padding: 4px 8px; min-width: 24px; min-height: 20px;
 }}
 
 QPushButton#windowControl:hover {{
