@@ -138,6 +138,41 @@ class MapDB:
         self.conn.commit()
         return int(cur.lastrowid)
 
+    def get_room(self, obj_id: int) -> sqlite3.Row | None:
+        return self.conn.execute(
+            """
+            SELECT ObjID, ZoneID, Name, X, Y, Z, NoEnter, IsStub
+            FROM ObjectTbl
+            WHERE ObjID = ?
+            """,
+            (obj_id,),
+        ).fetchone()
+
+    def get_linked_exit_target(self, from_id: int, direction: str) -> int | None:
+        row = self.conn.execute(
+            """
+            SELECT ToID FROM ExitTbl
+            WHERE FromID = ? AND Dir = ? AND ToID IS NOT NULL
+            """,
+            (from_id, direction.lower()),
+        ).fetchone()
+        return int(row["ToID"]) if row is not None else None
+
+    def find_room_at(
+        self, x: int, y: int, z: int, name: str
+    ) -> int | None:
+        row = self.conn.execute(
+            """
+            SELECT ObjID FROM ObjectTbl
+            WHERE X = ? AND Y = ? AND Z = ? AND LOWER(Name) = LOWER(?)
+            ORDER BY ObjID
+            LIMIT 1
+            """,
+            (x, y, z, name.strip()),
+        ).fetchone()
+        return int(row["ObjID"]) if row is not None else None
+
+
     def upsert_exit(
         self,
         from_id: int,

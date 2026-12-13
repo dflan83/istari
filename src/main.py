@@ -343,7 +343,9 @@ class MudClient(QMainWindow):
         self.textEdit.ensureCursorVisible()
 
         if plain_parts:
-            for fired in self.triggers.process_text("".join(plain_parts)):
+            plain_text = "".join(plain_parts)
+            self.autoMapPanel.handle_output_line(plain_text)
+            for fired in self.triggers.process_text(plain_text):
                 self._echoLine(f"[trigger] {fired}", self.theme.accent)
                 _, feedback, to_send = self.cmd_parser.parse(fired, True)
                 if feedback:
@@ -431,6 +433,7 @@ if __name__ == "__main__":
     mud_thread.roomExitsChanged.connect(_on_room_exits)
 
     mud_client.commandEntered.connect(mud_thread.sendMessage)
+    mud_client.commandEntered.connect(mud_client.autoMapPanel.queue_command)
     app.aboutToQuit.connect(mud_thread.stop)
     mud_thread.start()
     sys.exit(app.exec())
