@@ -4,11 +4,15 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QActionGroup, QColor, QFont, QTextCursor
 from PySide6.QtWidgets import (
     QApplication,
+    QDialog,
+    QDialogButtonBox,
     QHBoxLayout,
+    QLabel,
     QLineEdit,
     QMainWindow,
     QMenu,
     QPushButton,
+    QRadioButton,
     QStyle,
     QTextEdit,
     QToolButton,
@@ -22,19 +26,13 @@ if str(ROOT) not in sys.path:
 
 from src.classes.alias import AliasManager
 from src.classes.ansi import AnsiParser
+from src.classes.automap import AutoMapPanel
 from src.classes.classes import ClassManager
 from src.classes.cmdparser import CmdParser
 from src.classes.history import HistoryLineEdit
 from src.classes.telnet import MudThread
 from src.classes.theme import DARK_SLATE, THEMES, Theme
 from src.classes.trigger import TriggerManager
-
-
-def _format_exits(exits: list[tuple[str, str]]) -> str:
-    return ", ".join(
-        direction if exit_type == "walk" else f"{direction} [{exit_type}]"
-        for direction, exit_type in exits
-    )
 
 
 class TitleBar(QWidget):
@@ -58,6 +56,31 @@ class TitleBar(QWidget):
             return
         super().mouseDoubleClickEvent(event)
 
+
+class OptionsDialog(QDialog):
+    def __init__(self, clear_on_send: bool, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setWindowTitle("Options")
+
+        self.clearOnSendRadio = QRadioButton("Clear command line on send", self)
+        self.clearOnSendRadio.setAutoExclusive(False)
+        self.clearOnSendRadio.setChecked(clear_on_send)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok
+            | QDialogButtonBox.StandardButton.Cancel,
+            self,
+        )
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+
+        layout = QVBoxLayout(self)
+        layout.addWidget(self.clearOnSendRadio)
+        layout.addWidget(buttons)
+
+    def clear_on_send(self) -> bool:
+        return self.clearOnSendRadio.isChecked()
+
 class MudClient(QMainWindow):
     commandEntered = Signal(str)
 
@@ -73,8 +96,9 @@ class MudClient(QMainWindow):
         self.host = host
         self.port = port
         self.theme = theme
+        self.clear_on_send = False
         self.room_short: str = ""
-        self.room_exits: list[tuple[str, str]] = []
+        self.room_exits: dict[str, str] = {}
         state_file = (
             aliases_dir.parent / "classes.istar" if aliases_dir is not None else None
         )
@@ -116,12 +140,31 @@ class MudClient(QMainWindow):
             )
             themeGroup.addAction(action)
 
+        mainMenu.addSeparator()
+        optionsAction = mainMenu.addAction("Options...")
+        optionsAction.triggered.connect(self.openOptions)
+
         self.menuButton.setMenu(mainMenu)
+
+        self.autoMapButton = QPushButton("AutoMap", self)
+        self.autoMapButton.setObjectName("autoMapButton")
+        self.autoMapButton.setCheckable(True)
+        self.autoMapButton.toggled.connect(self.toggleAutoMap)
+
+        self.titleLabel = QLabel("Istari Client", self)
+        self.titleLabel.setObjectName("titleLabel")
+        self.titleLabel.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.titleLabel.setStyleSheet(
+            "color: #D4AF37; font-weight: bold; background: transparent;"
+        )
 
         topBar = QHBoxLayout()
         topBar.setContentsMargins(6, 4, 6, 4)
         topBar.addWidget(self.menuButton)
-        topBar.addStretch()
+        topBar.addWidget(self.autoMapButton)
+        topBar.addStretch(1)
+        topBar.addWidget(self.titleLabel)
+        topBar.addStretch(1)
 
         style = self.style()
 
@@ -173,12 +216,31 @@ class MudClient(QMainWindow):
         self.sendButton = QPushButton("Send", self)
         self.sendButton.clicked.connect(self.sendCommand)
 
+        leftPane = QWidget(self)
+        leftLayout = QVBoxLayout(leftPane)
+        leftLayout.setContentsMargins(0, 0, 0, 0)
+        inputRow = QHBoxLayout()
+        inputRow.setContentsMargins(0, 0, 0, 0)
+        inputRow.setSpacing(4)
+        inputRow.addWidget(self.commandLineEdit, 1)
+        inputRow.addWidget(self.sendButton)
+        leftLayout.addWidget(self.textEdit)
+        leftLayout.addLayout(inputRow)
+
+        self.autoMapPanel = AutoMapPanel(self)
+        self.autoMapPanel.setVisible(False)
+        self.autoMapPanel.apply_theme(self.theme)
+
+        bodyLayout = QHBoxLayout()
+        bodyLayout.setContentsMargins(0, 0, 0, 0)
+        bodyLayout.setSpacing(0)
+        bodyLayout.addWidget(leftPane, 60)
+        bodyLayout.addWidget(self.autoMapPanel, 40)
+
         layout = QVBoxLayout()
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(titleBar)
-        layout.addWidget(self.textEdit)
-        layout.addWidget(self.commandLineEdit)
-        layout.addWidget(self.sendButton)
+        layout.addLayout(bodyLayout, 1)
 
         container = QWidget(self)
         container.setObjectName("centralContainer")
@@ -190,6 +252,15 @@ class MudClient(QMainWindow):
         self.theme = theme
         self.ansi.set_theme(theme)
         self.setStyleSheet(theme.stylesheet())
+        self.autoMapPanel.apply_theme(theme)
+
+    def openOptions(self):
+        dialog = OptionsDialog(self.clear_on_send, self)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self.clear_on_send = dialog.clear_on_send()
+
+    def toggleAutoMap(self, visible: bool):
+        self.autoMapPanel.setVisible(visible)
 
     def toggleMaximize(self):
         style = self.style()
@@ -222,7 +293,10 @@ class MudClient(QMainWindow):
 
     def sendCommand(self):
         raw = self.commandLineEdit.text()
-        self.commandLineEdit.clear()
+        if not self._local_echo or self.clear_on_send:
+            self.commandLineEdit.clear()
+        else:
+            self.commandLineEdit.selectAll()
 
         record, feedback, to_send = self.cmd_parser.parse(raw, self._local_echo)
         if record:
