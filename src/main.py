@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMenu,
     QPushButton,
+    QStyle,
     QTextEdit,
     QToolButton,
     QVBoxLayout,
@@ -43,7 +44,7 @@ class MudClient(QMainWindow):
         self.host = host
         self.port = port
         self.theme = theme
-        state_file = aliases_dir.parent / "classes.txt" if aliases_dir is not None else None
+        state_file = aliases_dir.parent / "classes.istar" if aliases_dir is not None else None
         self.classes = ClassManager(state_file=state_file)
         self.aliases = AliasManager(aliases_dir=aliases_dir, classes=self.classes)
         self.cmd_parser = CmdParser(self.aliases, classes=self.classes)
@@ -80,16 +81,24 @@ class MudClient(QMainWindow):
         topBar.addWidget(self.menuButton)
         topBar.addStretch()
 
-        self.minButton = QPushButton("Minimize", self)
+        style = self.style()
+
+        self.minButton = QPushButton(self)
         self.minButton.setObjectName("windowControl")
+        self.minButton.setIcon(style.standardIcon(QStyle.StandardPixmap.SP_TitleBarMinButton))
+        self.minButton.setToolTip("Minimize")
         self.minButton.clicked.connect(self.showMinimized)
 
-        self.maxButton = QPushButton("Maximize", self)
+        self.maxButton = QPushButton(self)
         self.maxButton.setObjectName("windowControl")
+        self.maxButton.setIcon(style.standardIcon(QStyle.StandardPixmap.SP_TitleBarMaxButton))
+        self.maxButton.setToolTip("Maximize")
         self.maxButton.clicked.connect(self.toggleMaximize)
 
-        self.quitButton = QPushButton("Quit", self)
+        self.quitButton = QPushButton(self)
         self.quitButton.setObjectName("quitButton")
+        self.quitButton.setIcon(style.standardIcon(QStyle.StandardPixmap.SP_TitleBarCloseButton))
+        self.quitButton.setToolTip("Quit")
         self.quitButton.clicked.connect(self.close)
 
         topBar.addWidget(self.minButton)
@@ -131,12 +140,15 @@ class MudClient(QMainWindow):
         self.setStyleSheet(theme.stylesheet())
 
     def toggleMaximize(self):
+        style = self.style()
         if self.isMaximized():
             self.showNormal()
-            self.maxButton.setText("Maximize")
+            self.maxButton.setIcon(style.standardIcon(QStyle.StandardPixmap.SP_TitleBarMaxButton))
+            self.maxButton.setToolTip("Maximize")
         else:
             self.showMaximized()
-            self.maxButton.setText("Restore")
+            self.maxButton.setIcon(style.standardIcon(QStyle.StandardPixmap.SP_TitleBarNormalButton))
+            self.maxButton.setToolTip("Restore")
 
     def setLocalEcho(self, enabled: bool):
         self._local_echo = enabled

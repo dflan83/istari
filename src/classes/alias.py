@@ -2,7 +2,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from src.classes.classes import ClassManager, normalize_class_path, parse_args
-
+from src.classes.cleanup import Cleanup
 
 def _parse_oneshot(value: str) -> bool:
     return value.strip().lower() in {"1", "true", "yes", "on", "oneshot"}
@@ -28,13 +28,14 @@ class AliasManager:
         self.aliases_dir = Path(aliases_dir) if aliases_dir is not None else None
         self.max_depth = max_depth
         self.classes = classes
+        self.cleanup = Cleanup(self.aliases_dir)
         if self.aliases_dir is not None:
             self.load_all()
 
     def _class_file(self, group: str) -> Path:
         assert self.aliases_dir is not None
         norm = normalize_class_path(group)
-        return self.aliases_dir.joinpath(*norm.split("/"), "aliases.txt")
+        return self.aliases_dir.joinpath(*norm.split("/"), "aliases.istar")
 
     def _register_class(self, group: str) -> str:
         norm = normalize_class_path(group)
@@ -48,7 +49,14 @@ class AliasManager:
         always_dir = self.aliases_dir / "always"
         always_dir.mkdir(parents=True, exist_ok=True)
         self._register_class("always")
-        for path in sorted(self.aliases_dir.rglob("aliases.txt")):
+
+        alias_files = list(self.aliases_dir.rglob("aliases.istar"))
+        seen_dirs = {p.parent for p in alias_files}
+        for legacy in self.aliases_dir.rglob("aliases.txt"):
+            if legacy.parent not in seen_dirs:
+                alias_files.append(legacy)
+                
+        for path in sorted(alias_files):
             rel_parts = path.parent.relative_to(self.aliases_dir).parts
             folder_group = normalize_class_path("/".join(rel_parts)) if rel_parts else "always"
             self._register_class(folder_group)
@@ -97,6 +105,8 @@ class AliasManager:
                 continue
             lines.append(f"#alias {{{alias.name}}} {{{alias.body}}} {{{alias.group}}}")
         target.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
+        if not lines:
+            self.cleanup.prune_empty_folders()
 
     def add(
         self,

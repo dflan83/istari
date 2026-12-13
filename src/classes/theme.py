@@ -66,7 +66,8 @@ QPushButton#windowControl, QPushButton#quitButton {{
     background-color: transparent;
     color: {self.text_muted};
     border: none;
-    padding: 4px 10px;
+    border-radius: 4px;
+    padding: 4px 8px; min-width: 24px; min-height: 20px;
 }}
 
 QPushButton#windowControl:hover {{
