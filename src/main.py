@@ -1,7 +1,7 @@
 from pathlib import Path
 import sys
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QActionGroup, QColor, QFont, QTextCursor
+from PySide6.QtGui import QActionGroup, QColor, QFont, QIntValidator, QTextCursor
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
@@ -58,13 +58,25 @@ class TitleBar(QWidget):
 
 
 class OptionsDialog(QDialog):
-    def __init__(self, clear_on_send: bool, parent: QWidget | None = None):
+    def __init__(
+        self,
+        clear_on_send: bool,
+        buffer_lines: int,
+        parent: QWidget | None = None,
+    ):
         super().__init__(parent)
         self.setWindowTitle("Options")
 
         self.clearOnSendRadio = QRadioButton("Clear command line on send", self)
         self.clearOnSendRadio.setAutoExclusive(False)
         self.clearOnSendRadio.setChecked(clear_on_send)
+
+        bufferRow = QHBoxLayout()
+        bufferLabel = QLabel("# of lines to keep in buffer:", self)
+        self.bufferLinesEdit = QLineEdit(str(buffer_lines), self)
+        self.bufferLinesEdit.setValidator(QIntValidator(1, 10000, self))
+        bufferRow.addWidget(bufferLabel)
+        bufferRow.addWidget(self.bufferLinesEdit)
 
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok
@@ -76,10 +88,18 @@ class OptionsDialog(QDialog):
 
         layout = QVBoxLayout(self)
         layout.addWidget(self.clearOnSendRadio)
+        layout.addLayout(bufferRow)
         layout.addWidget(buttons)
 
     def clear_on_send(self) -> bool:
         return self.clearOnSendRadio.isChecked()
+
+    def buffer_lines(self) -> int:
+        text = self.bufferLinesEdit.text().strip()
+        if not text:
+            return 1
+        return max(1, min(10000, int(text)))
+
 
 class MudClient(QMainWindow):
     commandEntered = Signal(str)
@@ -97,6 +117,7 @@ class MudClient(QMainWindow):
         self.port = port
         self.theme = theme
         self.clear_on_send = False
+        self.buffer_lines = 1000        
         self.room_short: str = ""
         self.room_exits: dict[str, str] = {}
         state_file = (
@@ -207,6 +228,7 @@ class MudClient(QMainWindow):
         self.textEdit.setObjectName("mudOutput")
         self.textEdit.setReadOnly(True)
         self.textEdit.setFont(mono)
+        self.textEdit.document().setMaximumBlockCount(self.buffer_lines)
 
         self.commandLineEdit = HistoryLineEdit(self, max_history=100)
         self.commandLineEdit.setObjectName("commandInput")
@@ -255,9 +277,11 @@ class MudClient(QMainWindow):
         self.autoMapPanel.apply_theme(theme)
 
     def openOptions(self):
-        dialog = OptionsDialog(self.clear_on_send, self)
+        dialog = OptionsDialog(self.clear_on_send, self.buffer_lines, self)
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self.clear_on_send = dialog.clear_on_send()
+            self.buffer_lines = dialog.buffer_lines()
+            self.textEdit.document().setMaximumBlockCount(self.buffer_lines)
 
     def toggleAutoMap(self, visible: bool):
         self.autoMapPanel.setVisible(visible)
