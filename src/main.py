@@ -4,11 +4,16 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QActionGroup, QColor, QFont, QTextCursor
 from PySide6.QtWidgets import (
     QApplication,
+    QDialog,
+    QDialogButtonBox,
+    QGroupBox,
     QHBoxLayout,
+    QLabel,
     QLineEdit,
     QMainWindow,
     QMenu,
     QPushButton,
+    QRadioButton,
     QStyle,
     QTextEdit,
     QToolButton,
@@ -58,6 +63,30 @@ class TitleBar(QWidget):
             return
         super().mouseDoubleClickEvent(event)
 
+class OptionsDialog(QDialog):
+    def __init__(self, clear_on_send: bool, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setWindowTitle("Options")
+
+        self.clearOnSendRadio = QRadioButton("Clear command line on send", self)
+        self.clearOnSendRadio.setAutoExclusive(False)
+        self.clearOnSendRadio.setChecked(clear_on_send)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok
+            | QDialogButtonBox.StandardButton.Cancel,
+            self,
+        )
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+
+        layout = QVBoxLayout(self)
+        layout.addWidget(self.clearOnSendRadio)
+        layout.addWidget(buttons)
+
+    def clear_on_send(self) -> bool:
+        return self.clearOnSendRadio.isChecked()
+
 class MudClient(QMainWindow):
     commandEntered = Signal(str)
 
@@ -73,8 +102,9 @@ class MudClient(QMainWindow):
         self.host = host
         self.port = port
         self.theme = theme
+        self.clear_on_send = False
         self.room_short: str = ""
-        self.room_exits: list[tuple[str, str]] = []
+        self.room_exits: dict[str, str] = {}
         state_file = (
             aliases_dir.parent / "classes.istar" if aliases_dir is not None else None
         )
@@ -92,6 +122,31 @@ class MudClient(QMainWindow):
         self.ansi = AnsiParser(self.theme)
         self._local_echo = True
         self.initUI()
+
+    def openOptions(self):
+        dialog = OptionsDialog(self.clear_on_send, self)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self.clear_on_send = dialog.clear_on_send()
+
+    def sendCommand(self):
+        raw = self.commandLineEdit.text()
+        if not self._local_echo or self.clear_on_send:
+            self.commandLineEdit.clear()
+        else:
+            self.commandLineEdit.selectAll()
+
+        record, feedback, to_send = self.cmd_parser.parse(raw, self._local_echo)
+        if record:
+            self.commandLineEdit.record(raw)
+        if feedback:
+            self._appendPlain(f"\n{feedback}\n")
+        expanded = self._local_echo and to_send != [raw.strip()]
+        for cmd in to_send:
+            if expanded and cmd:
+                self._echoLine(f"[alias] {cmd}", self.theme.text_muted)
+            self.commandEntered.emit(cmd)
+
+
 
     def initUI(self):
         self.setWindowTitle(f"Istari - {self.host}:{self.port}")
@@ -115,13 +170,27 @@ class MudClient(QMainWindow):
                 lambda checked, t=theme_obj: checked and self.applyTheme(t)
             )
             themeGroup.addAction(action)
+            
+        mainMenu.addSeparator()
+        optionsAction = mainMenu.addAction("Options...")
+        optionsAction.triggered.connect(self.openOptions)
 
         self.menuButton.setMenu(mainMenu)
+
+        self.titleLabel = QLabel("Istari Client", self)
+        self.titleLabel.setObjectName("titleLabel")
+        self.titleLabel.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.titleLabel.setStyleSheet(
+            "color: #D4AF37; font-weight: bold; background: transparent;"
+        )
 
         topBar = QHBoxLayout()
         topBar.setContentsMargins(6, 4, 6, 4)
         topBar.addWidget(self.menuButton)
-        topBar.addStretch()
+        topBar.addStretch(1)
+        topBar.addWidget(self.titleLabel)
+        topBar.addStretch(1)
+
 
         style = self.style()
 
@@ -220,9 +289,12 @@ class MudClient(QMainWindow):
         )
         self.commandLineEdit.setEchoMode(mode)
 
-    def sendCommand(self):
+    def sendCommand(self):        
         raw = self.commandLineEdit.text()
-        self.commandLineEdit.clear()
+        if not self._local_echo or self.clear_on_send:
+            self.commandLineEdit.clear()
+        else:
+            self.commandLineEdit.selectAll()
 
         record, feedback, to_send = self.cmd_parser.parse(raw, self._local_echo)
         if record:
