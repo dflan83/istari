@@ -4,6 +4,7 @@ from pathlib import Path
 from src.classes.classes import ClassManager, normalize_class_path, parse_args
 from src.classes.cleanup import Cleanup
 
+
 def _parse_oneshot(value: str) -> bool:
     return value.strip().lower() in {"1", "true", "yes", "on", "oneshot"}
 
@@ -55,10 +56,12 @@ class AliasManager:
         for legacy in self.aliases_dir.rglob("aliases.txt"):
             if legacy.parent not in seen_dirs:
                 alias_files.append(legacy)
-                
+
         for path in sorted(alias_files):
             rel_parts = path.parent.relative_to(self.aliases_dir).parts
-            folder_group = normalize_class_path("/".join(rel_parts)) if rel_parts else "always"
+            folder_group = (
+                normalize_class_path("/".join(rel_parts)) if rel_parts else "always"
+            )
             self._register_class(folder_group)
             active_group = folder_group
             for raw_line in path.read_text(encoding="utf-8").splitlines():
@@ -92,6 +95,7 @@ class AliasManager:
                     oneshot=oneshot,
                     enabled=True,
                 )
+        self.cleanup.prune_empty_folders()
 
     def _save_group(self, group: str):
         if self.aliases_dir is None:
@@ -99,7 +103,7 @@ class AliasManager:
         norm = normalize_class_path(group)
         target = self._class_file(norm)
         target.parent.mkdir(parents=True, exist_ok=True)
-        lines = []
+        lines: list[str] = []
         for alias in sorted(self._aliases.values(), key=lambda a: a.name):
             if alias.group != norm or alias.oneshot:
                 continue
@@ -107,6 +111,39 @@ class AliasManager:
         target.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
         if not lines:
             self.cleanup.prune_empty_folders()
+
+    @staticmethod
+    def _matches_class_tree(group: str, target: str) -> bool:
+        return group == target or group.startswith(f"{target}/")
+
+    def unclass_group(self, target: str) -> int:
+        norm = normalize_class_path(target)
+        touched_groups: set[str] = set()
+        count = 0
+        for alias in self._aliases.values():
+            if self._matches_class_tree(alias.group, norm):
+                touched_groups.add(alias.group)
+                alias.group = "always"
+                count += 1
+        if count:
+            for grp in touched_groups:
+                self._save_group(grp)
+            self._save_group("always")
+        return count
+
+    def delete_group(self, target: str) -> int:
+        norm = normalize_class_path(target)
+        keys = [
+            key
+            for key, alias in self._aliases.items()
+            if self._matches_class_tree(alias.group, norm)
+        ]
+        touched_groups = {self._aliases[k].group for k in keys}
+        for key in keys:
+            del self._aliases[key]
+        for grp in touched_groups:
+            self._save_group(grp)
+        return len(keys)
 
     def add(
         self,
@@ -162,9 +199,9 @@ class AliasManager:
             aliases = self.list_aliases()
             if not aliases:
                 return True, "[Aliases] None defined."
-            rows = []
+            rows: list[str] = []
             for a in aliases:
-                flags = []
+                flags: list[str] = []
                 if a.oneshot:
                     flags.append("oneshot")
                 if not self._is_alias_active(a):
@@ -249,3 +286,4 @@ class AliasManager:
             value = tokens[idx - 1] if idx - 1 < len(tokens) else ""
             result = result.replace(placeholder, value)
         return result
+

@@ -1,7 +1,7 @@
 from pathlib import Path
 import sys
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QActionGroup, QFont, QTextCursor
+from PySide6.QtGui import QActionGroup, QColor, QFont, QTextCursor
 from PySide6.QtWidgets import (
     QApplication,
     QHBoxLayout,
@@ -27,6 +27,8 @@ from src.classes.cmdparser import CmdParser
 from src.classes.history import HistoryLineEdit
 from src.classes.telnet import MudThread
 from src.classes.theme import DARK_SLATE, THEMES, Theme
+from src.classes.trigger import TriggerManager
+
 
 class TitleBar(QWidget):
     def __init__(self, parent: QMainWindow):
@@ -49,6 +51,7 @@ class TitleBar(QWidget):
             return
         super().mouseDoubleClickEvent(event)
 
+
 class MudClient(QMainWindow):
     commandEntered = Signal(str)
 
@@ -61,14 +64,24 @@ class MudClient(QMainWindow):
     ):
         super().__init__()
         print(f"[DEBUG] MudClient aliases_dir={aliases_dir!r}")
+        self.setWindowFlag(Qt.WindowType.FramelessWindowHint)
         self.host = host
         self.port = port
         self.theme = theme
-        self.setWindowFlag(Qt.WindowType.FramelessWindowHint)
-        state_file = aliases_dir.parent / "classes.istar" if aliases_dir is not None else None
+        state_file = (
+            aliases_dir.parent / "classes.istar" if aliases_dir is not None else None
+        )
+        triggers_dir = (
+            aliases_dir.parent / "triggers" if aliases_dir is not None else None
+        )
         self.classes = ClassManager(state_file=state_file)
         self.aliases = AliasManager(aliases_dir=aliases_dir, classes=self.classes)
-        self.cmd_parser = CmdParser(self.aliases, classes=self.classes)
+        self.triggers = TriggerManager(
+            triggers_dir=triggers_dir, classes=self.classes
+        )
+        self.cmd_parser = CmdParser(
+            self.aliases, classes=self.classes, triggers=self.triggers
+        )
         self.ansi = AnsiParser(self.theme)
         self._local_echo = True
         self.initUI()
@@ -107,19 +120,25 @@ class MudClient(QMainWindow):
 
         self.minButton = QPushButton(self)
         self.minButton.setObjectName("windowControl")
-        self.minButton.setIcon(style.standardIcon(QStyle.StandardPixmap.SP_TitleBarMinButton))
+        self.minButton.setIcon(
+            style.standardIcon(QStyle.StandardPixmap.SP_TitleBarMinButton)
+        )
         self.minButton.setToolTip("Minimize")
         self.minButton.clicked.connect(self.showMinimized)
 
         self.maxButton = QPushButton(self)
         self.maxButton.setObjectName("windowControl")
-        self.maxButton.setIcon(style.standardIcon(QStyle.StandardPixmap.SP_TitleBarMaxButton))
+        self.maxButton.setIcon(
+            style.standardIcon(QStyle.StandardPixmap.SP_TitleBarMaxButton)
+        )
         self.maxButton.setToolTip("Maximize")
         self.maxButton.clicked.connect(self.toggleMaximize)
 
         self.quitButton = QPushButton(self)
         self.quitButton.setObjectName("quitButton")
-        self.quitButton.setIcon(style.standardIcon(QStyle.StandardPixmap.SP_TitleBarCloseButton))
+        self.quitButton.setIcon(
+            style.standardIcon(QStyle.StandardPixmap.SP_TitleBarCloseButton)
+        )
         self.quitButton.setToolTip("Quit")
         self.quitButton.clicked.connect(self.close)
 
@@ -170,17 +189,20 @@ class MudClient(QMainWindow):
         container = self.centralWidget()
         if self.isMaximized():
             self.showNormal()
-            self.maxButton.setIcon(style.standardIcon(QStyle.StandardPixmap.SP_TitleBarMaxButton))
+            self.maxButton.setIcon(
+                style.standardIcon(QStyle.StandardPixmap.SP_TitleBarMaxButton)
+            )
             self.maxButton.setToolTip("Maximize")
             container.setProperty("maximized", False)
         else:
             self.showMaximized()
-            self.maxButton.setIcon(style.standardIcon(QStyle.StandardPixmap.SP_TitleBarNormalButton))
+            self.maxButton.setIcon(
+                style.standardIcon(QStyle.StandardPixmap.SP_TitleBarNormalButton)
+            )
             self.maxButton.setToolTip("Restore")
             container.setProperty("maximized", True)
         style.unpolish(container)
         style.polish(container)
-
 
     def setLocalEcho(self, enabled: bool):
         self._local_echo = enabled
@@ -200,15 +222,48 @@ class MudClient(QMainWindow):
         if record:
             self.commandLineEdit.record(raw)
         if feedback:
-            self.appendOutput(f"\n{feedback}\n")
+            self._appendPlain(f"\n{feedback}\n")
+        expanded = self._local_echo and to_send != [raw.strip()]
         for cmd in to_send:
+            if expanded and cmd:
+                self._echoLine(f"[alias] {cmd}", self.theme.text_muted)
             self.commandEntered.emit(cmd)
 
     def appendOutput(self, text: str):
         cursor = self.textEdit.textCursor()
         cursor.movePosition(QTextCursor.MoveOperation.End)
+        plain_parts: list[str] = []
         for chunk, fmt in self.ansi.parse(text):
             cursor.insertText(chunk, fmt)
+            plain_parts.append(chunk)
+        self.textEdit.setTextCursor(cursor)
+        self.textEdit.ensureCursorVisible()
+
+        if plain_parts:
+            for fired in self.triggers.process_text("".join(plain_parts)):
+                self._echoLine(f"[trigger] {fired}", self.theme.accent)
+                _, feedback, to_send = self.cmd_parser.parse(fired, True)
+                if feedback:
+                    self._appendPlain(f"\n{feedback}\n")
+                for cmd in to_send:
+                    if cmd != fired.strip():
+                        self._echoLine(f"[alias] {cmd}", self.theme.text_muted)
+                    self.commandEntered.emit(cmd)
+
+    def _appendPlain(self, text: str):
+        cursor = self.textEdit.textCursor()
+        cursor.movePosition(QTextCursor.MoveOperation.End)
+        for chunk, fmt in self.ansi.parse(text):
+            cursor.insertText(chunk, fmt)
+        self.textEdit.setTextCursor(cursor)
+        self.textEdit.ensureCursorVisible()
+
+    def _echoLine(self, text: str, color_hex: str):
+        cursor = self.textEdit.textCursor()
+        cursor.movePosition(QTextCursor.MoveOperation.End)
+        fmt = self.ansi.current_format()
+        fmt.setForeground(QColor(color_hex))
+        cursor.insertText(f"{text}\n", fmt)
         self.textEdit.setTextCursor(cursor)
         self.textEdit.ensureCursorVisible()
 
