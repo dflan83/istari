@@ -85,7 +85,6 @@ class MapCanvas(QGraphicsView):
 
         exit_pen = QPen(QColor("#8B949E"), 2.0)
         stub_pen = QPen(QColor("#D4AF37"), 1.5)
-        cross = 3.5
 
         for ex in exits:
             from_id = int(ex["FromID"])
@@ -136,6 +135,18 @@ class MapCanvas(QGraphicsView):
             )
             rect_item.setToolTip(f"#{obj_id}: {room['Name']}")
             if is_active:
+                marker_r = 5.0
+                player_pen = QPen(QColor("#181A1F"), 1.2)
+                player_brush = QBrush(QColor("#3B82F6"))
+                marker = self._scene.addEllipse(
+                    cx - marker_r,
+                    cy - marker_r,
+                    marker_r * 2.0,
+                    marker_r * 2.0,
+                    player_pen,
+                    player_brush,
+                )
+                marker.setZValue(10)
                 self.centerOn(cx, cy)
 
 class AutoMapOptionsDialog(QDialog):

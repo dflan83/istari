@@ -417,9 +417,15 @@ if __name__ == "__main__":
         mud_client.autoMapPanel.on_room_updated(short, mud_client.room_exits)
 
     def _on_room_exits(exits) -> None:
-        exits_copy = dict(exits)
+        exits_copy: dict[str, str] = {}
+        for direction, exit_type in exits:
+            kind = (exit_type or "walk").lower()
+            if exits_copy.get(direction) == "walk":
+                continue
+            exits_copy[direction] = kind
         mud_client.room_exits = exits_copy
         mud_client.autoMapPanel.record_exits(exits_copy)
+
 
     mud_thread.roomShortChanged.connect(_on_room_short)
     mud_thread.roomExitsChanged.connect(_on_room_exits)
