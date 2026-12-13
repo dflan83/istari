@@ -1,0 +1,127 @@
+import socket
+from PySide6.QtCore import QThread, Signal
+
+IAC = 255
+DONT = 254
+DO = 253
+WONT = 252
+WILL = 251
+SB = 250
+SE = 240
+OPT_ECHO = 1
+
+
+class TelnetParser:
+    def __init__(self, send_raw, on_echo_change):
+        self.send_raw = send_raw
+        self.on_echo_change = on_echo_change
+        self.state = "DATA"
+        self.cmd = 0
+
+    def feed(self, data: bytes) -> bytes:
+        out = bytearray()
+        for b in data:
+            if self.state == "DATA":
+                if b == IAC:
+                    self.state = "IAC"
+                else:
+                    out.append(b)
+            elif self.state == "IAC":
+                if b == IAC:
+                    out.append(IAC)
+                    self.state = "DATA"
+                elif b in (WILL, WONT, DO, DONT):
+                    self.cmd = b
+                    self.state = "NEG"
+                elif b == SB:
+                    self.state = "SB"
+                else:
+                    self.state = "DATA"
+            elif self.state == "NEG":
+                self._handle_negotiation(self.cmd, b)
+                self.state = "DATA"
+            elif self.state == "SB":
+                if b == IAC:
+                    self.state = "SB_IAC"
+            elif self.state == "SB_IAC":
+                if b == SE:
+                    self.state = "DATA"
+                elif b != IAC:
+                    self.state = "SB"
+        return bytes(out)
+
+    def _handle_negotiation(self, cmd: int, opt: int):
+        if opt == OPT_ECHO and cmd == WILL:
+            self.on_echo_change(False)
+            self.send_raw(bytes([IAC, DO, OPT_ECHO]))
+        elif opt == OPT_ECHO and cmd == WONT:
+            self.on_echo_change(True)
+            self.send_raw(bytes([IAC, DONT, OPT_ECHO]))
+        elif cmd == WILL:
+            self.send_raw(bytes([IAC, DONT, opt]))
+        elif cmd == DO:
+            self.send_raw(bytes([IAC, WONT, opt]))
+
+
+class MudThread(QThread):
+    newMessage = Signal(str)
+    echoChanged = Signal(bool)
+
+    def __init__(self, host: str, port: int):
+        super().__init__()
+        self.host = host
+        self.port = port
+        self.sock = None
+        self._running = True
+
+    def sendRaw(self, raw: bytes):
+        if not self.sock:
+            return
+        try:
+            self.sock.sendall(raw)
+        except OSError:
+            pass
+
+    def sendMessage(self, message: str):
+        if not self.sock:
+            return
+        try:
+            self.sock.sendall((message + "\r\n").encode("utf-8"))
+        except OSError as exc:
+            self.newMessage.emit(f"\n[Send error: {exc}]\n")
+
+    def stop(self):
+        self._running = False
+        if self.sock:
+            try:
+                self.sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            self.sock.close()
+        self.wait(2000)
+
+    def run(self):
+        self.newMessage.emit(f"Connecting to {self.host}:{self.port}...\n")
+        parser = TelnetParser(self.sendRaw, self.echoChanged.emit)
+        try:
+            with socket.create_connection((self.host, self.port), timeout=10) as sock:
+                self.sock = sock
+                sock.settimeout(0.5)
+                self.newMessage.emit("[Connected]\n")
+                while self._running:
+                    try:
+                        data = sock.recv(4096)
+                    except socket.timeout:
+                        continue
+                    if not data:
+                        self.newMessage.emit("\n[Connection closed by server]\n")
+                        break
+                    cleaned = parser.feed(data)
+                    if cleaned:
+                        text = cleaned.decode("latin-1").replace("\r\n", "\n")
+                        self.newMessage.emit(text)
+        except OSError as exc:
+            if self._running:
+                self.newMessage.emit(f"\n[Connection error: {exc}]\n")
+        finally:
+            self.sock = None
