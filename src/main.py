@@ -100,7 +100,6 @@ class OptionsDialog(QDialog):
             return 1
         return max(1, min(10000, int(text)))
 
-
 class MudClient(QMainWindow):
     commandEntered = Signal(str)
 
@@ -117,7 +116,7 @@ class MudClient(QMainWindow):
         self.port = port
         self.theme = theme
         self.clear_on_send = False
-        self.buffer_lines = 1000        
+        self.buffer_lines = 1000
         self.room_short: str = ""
         self.room_exits: dict[str, str] = {}
         state_file = (
@@ -376,6 +375,8 @@ if __name__ == "__main__":
     import configparser
 
     aliases_dir: Path | None = None
+    map_dir: Path | None = None
+    map_name = "map"
     if len(sys.argv) == 2:
         profile = sys.argv[1]
         cfg_path = ROOT / "muds" / profile / "mud.cfg"
@@ -387,6 +388,8 @@ if __name__ == "__main__":
         host = cfg.get("connection", "host")
         port = cfg.getint("connection", "port")
         aliases_dir = ROOT / "muds" / profile / "aliases"
+        map_dir = ROOT / "muds" / profile / "map"
+        map_name = profile
     elif len(sys.argv) == 3:
         host = sys.argv[1]
         try:
@@ -400,16 +403,27 @@ if __name__ == "__main__":
 
     app = QApplication(sys.argv)
     mud_client = MudClient(host, port, aliases_dir=aliases_dir)
+    if map_dir is not None:
+        mud_client.autoMapPanel.default_dir = map_dir
+    mud_client.autoMapPanel.default_map_name = map_name
+    mud_client.autoMapPanel.send_command = mud_client.commandEntered.emit
     mud_client.show()
     mud_thread = MudThread(host, port)
     mud_thread.newMessage.connect(mud_client.appendOutput)
     mud_thread.echoChanged.connect(mud_client.setLocalEcho)
-    mud_thread.roomShortChanged.connect(
-        lambda short: setattr(mud_client, "room_short", short)
-    )
-    mud_thread.roomExitsChanged.connect(
-        lambda exits: setattr(mud_client, "room_exits", dict(exits))
-    )
+
+    def _on_room_short(short: str) -> None:
+        mud_client.room_short = short
+        mud_client.autoMapPanel.on_room_updated(short, mud_client.room_exits)
+
+    def _on_room_exits(exits) -> None:
+        exits_copy = dict(exits)
+        mud_client.room_exits = exits_copy
+        mud_client.autoMapPanel.record_exits(exits_copy)
+
+    mud_thread.roomShortChanged.connect(_on_room_short)
+    mud_thread.roomExitsChanged.connect(_on_room_exits)
+
     mud_client.commandEntered.connect(mud_thread.sendMessage)
     app.aboutToQuit.connect(mud_thread.stop)
     mud_thread.start()
