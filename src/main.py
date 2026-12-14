@@ -414,23 +414,18 @@ if __name__ == "__main__":
     mud_thread.newMessage.connect(mud_client.appendOutput)
     mud_thread.echoChanged.connect(mud_client.setLocalEcho)
 
-    def _on_room_short(short: str) -> None:
-        mud_client.room_short = short
-        mud_client.autoMapPanel.on_room_updated(short, mud_client.room_exits)
-
-    def _on_room_exits(exits) -> None:
+    def _on_room_updated(short: str, exits) -> None:
         exits_copy: dict[str, str] = {}
         for direction, exit_type in exits:
             kind = (exit_type or "walk").lower()
             if exits_copy.get(direction) == "walk":
                 continue
             exits_copy[direction] = kind
+        mud_client.room_short = short
         mud_client.room_exits = exits_copy
-        mud_client.autoMapPanel.record_exits(exits_copy)
+        mud_client.autoMapPanel.on_room_updated(short, exits_copy)
 
-
-    mud_thread.roomShortChanged.connect(_on_room_short)
-    mud_thread.roomExitsChanged.connect(_on_room_exits)
+    mud_thread.roomUpdated.connect(_on_room_updated)
 
     mud_client.commandEntered.connect(mud_thread.sendMessage)
     mud_client.commandEntered.connect(mud_client.autoMapPanel.queue_command)
