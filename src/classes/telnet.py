@@ -9,7 +9,9 @@ DO = 253
 WONT = 252
 WILL = 251
 SB = 250
+GA = 249
 SE = 240
+EOR = 239
 OPT_ECHO = 1
 
 class TelnetParser:
@@ -30,6 +32,9 @@ class TelnetParser:
             elif self.state == "IAC":
                 if b == IAC:
                     out.append(IAC)
+                    self.state = "DATA"
+                elif b in (GA, EOR):
+                    out.append(10)
                     self.state = "DATA"
                 elif b in (WILL, WONT, DO, DONT):
                     self.cmd = b
@@ -71,8 +76,7 @@ class TelnetParser:
 class MudThread(QThread):
     newMessage = Signal(str)
     echoChanged = Signal(bool)
-    roomShortChanged = Signal(str)
-    roomExitsChanged = Signal(list)
+    roomUpdated = Signal(str, list)
 
     def __init__(self, host: str, port: int):
         super().__init__()
@@ -111,38 +115,53 @@ class MudThread(QThread):
         self.newMessage.emit(f"Connecting to {self.host}:{self.port}...\n")
         parser = TelnetParser(self.sendRaw, self.echoChanged.emit)
         mxp = MxpParser(self.sendRaw)
+        pending_room: str | None = None
         try:
             with socket.create_connection((self.host, self.port), timeout=10) as sock:
                 self.sock = sock
-                sock.settimeout(0.5)
+                sock.settimeout(0.04)
                 self.newMessage.emit("[Connected]\n")
                 while self._running:
                     try:
                         data = sock.recv(4096)
                     except socket.timeout:
+                        if pending_room is not None:
+                            self.roomUpdated.emit(pending_room, list(mxp.room_exits))
+                            pending_room = None
                         continue
                     if not data:
                         self.newMessage.emit("\n[Connection closed by server]\n")
                         break
+                    has_prompt_end = (
+                        bytes([IAC, GA]) in data or bytes([IAC, EOR]) in data
+                    )
                     cleaned = parser.feed(data)
                     if cleaned:
                         text = cleaned.decode("latin-1").replace("\r\n", "\n")
-                        last_exits = list(mxp.room_exits)
                         plain, events = mxp.feed(text)
-                        saw_room = False
+                        saw_short_in_chunk = False
                         for ev in events:
                             if ev.kind == "room_short":
-                                saw_room = True
-                                self.roomShortChanged.emit(ev.attrs["text"])
-                        if mxp.room_exits and (
-                            saw_room or mxp.room_exits != last_exits
+                                if pending_room is not None:
+                                    self.roomUpdated.emit(
+                                        pending_room, list(mxp.room_exits)
+                                    )
+                                pending_room = ev.attrs["text"]
+                                saw_short_in_chunk = True
+                        if pending_room is not None and (
+                            has_prompt_end
+                            or (not saw_short_in_chunk and "\n" in text)
                         ):
-                            self.roomExitsChanged.emit(list(mxp.room_exits))
+                            self.roomUpdated.emit(pending_room, list(mxp.room_exits))
+                            pending_room = None
                         if plain:
                             self.newMessage.emit(plain)
+
         except OSError as exc:
             if self._running:
                 self.newMessage.emit(f"\n[Connection error: {exc}]\n")
         finally:
             self.sock = None
+
+
 
