@@ -209,6 +209,102 @@ class MapDB:
             return None
         return int(row["ToID"])
 
+    def find_rooms_by_name(
+        self, name: str, zone_id: int | None = None
+    ) -> list[sqlite3.Row]:
+        clean = name.strip()
+        if zone_id is not None:
+            exact = self.conn.execute(
+                """
+                SELECT o.ObjID, o.ZoneID, z.Name AS ZoneName, o.Name
+                FROM ObjectTbl o
+                JOIN ZoneTbl z ON z.ZoneID = o.ZoneID
+                WHERE o.ZoneID = ? AND LOWER(o.Name) = LOWER(?)
+                ORDER BY o.ObjID
+                """,
+                (int(zone_id), clean),
+            ).fetchall()
+            if exact:
+                return exact
+            return self.conn.execute(
+                """
+                SELECT o.ObjID, o.ZoneID, z.Name AS ZoneName, o.Name
+                FROM ObjectTbl o
+                JOIN ZoneTbl z ON z.ZoneID = o.ZoneID
+                WHERE o.ZoneID = ? AND LOWER(o.Name) LIKE LOWER(?)
+                ORDER BY o.ObjID
+                """,
+                (int(zone_id), f"%{clean}%"),
+            ).fetchall()
+
+        exact = self.conn.execute(
+            """
+            SELECT o.ObjID, o.ZoneID, z.Name AS ZoneName, o.Name
+            FROM ObjectTbl o
+            JOIN ZoneTbl z ON z.ZoneID = o.ZoneID
+            WHERE LOWER(o.Name) = LOWER(?)
+            ORDER BY o.ObjID
+            """,
+            (clean,),
+        ).fetchall()
+        if exact:
+            return exact
+        return self.conn.execute(
+            """
+            SELECT o.ObjID, o.ZoneID, z.Name AS ZoneName, o.Name
+            FROM ObjectTbl o
+            JOIN ZoneTbl z ON z.ZoneID = o.ZoneID
+            WHERE LOWER(o.Name) LIKE LOWER(?)
+            ORDER BY o.ObjID
+            """,
+            (f"%{clean}%",),
+        ).fetchall()
+
+    def get_routing_graph(
+        self, walk_only: bool = True
+    ) -> tuple[dict[int, dict], list[tuple[int, int, str, float]]]:
+        room_rows = self.conn.execute(
+            "SELECT ObjID, ZoneID, Name, NoEnter, IsStub FROM ObjectTbl"
+        ).fetchall()
+        rooms = {
+            int(r["ObjID"]): {
+                "zone_id": int(r["ZoneID"]),
+                "name": str(r["Name"]),
+                "no_enter": bool(r["NoEnter"]),
+                "is_stub": bool(r["IsStub"]),
+            }
+            for r in room_rows
+        }
+
+        if walk_only:
+            exit_rows = self.conn.execute(
+                """
+                SELECT FromID, ToID, Dir, Cost
+                FROM ExitTbl
+                WHERE ToID IS NOT NULL AND LOWER(ExitType) = 'walk'
+                """
+            ).fetchall()
+        else:
+            exit_rows = self.conn.execute(
+                """
+                SELECT FromID, ToID, Dir, Cost
+                FROM ExitTbl
+                WHERE ToID IS NOT NULL
+                """
+            ).fetchall()
+
+        edges = [
+            (
+                int(e["FromID"]),
+                int(e["ToID"]),
+                str(e["Dir"]).strip().lower(),
+                float(e["Cost"]),
+            )
+            for e in exit_rows
+        ]
+        return rooms, edges
+
+
     def upsert_exit(
         self,
         from_id: int,

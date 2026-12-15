@@ -9,15 +9,24 @@ class CmdParser:
         aliases: AliasManager,
         classes: ClassManager | None = None,
         triggers: TriggerManager | None = None,
+        walk_handler=None,
     ):
         self.aliases = aliases
         self.classes = classes
         self.triggers = triggers
+        self.walk_handler = walk_handler
 
     def parse(self, raw: str, local_echo: bool = True) -> tuple[bool, str, list[str]]:
         """Return (record_history, local_feedback, server_commands)."""
         if not local_echo and not raw.lstrip().startswith("#"):
             return False, "", [raw]
+
+        stripped = raw.strip()
+        if self.walk_handler is not None and stripped.lower().startswith("#walk"):
+            rest = stripped[5:].strip()
+            if not rest or stripped[5:6] in ("", " ", "\t"):
+                _ok, feedback = self.walk_handler(rest)
+                return local_echo, feedback, []
 
         if self.classes is not None:
             handled, feedback = self.classes.handle_command(raw)

@@ -249,6 +249,7 @@ class MudClient(QMainWindow):
         leftLayout.addLayout(inputRow)
 
         self.autoMapPanel = AutoMapPanel(self)
+        self.cmd_parser.walk_handler = self.autoMapPanel.walk_to
         self.autoMapPanel.setVisible(False)
         self.autoMapPanel.apply_theme(self.theme)
 
