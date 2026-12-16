@@ -1,12 +1,53 @@
 from dataclasses import dataclass
 from pathlib import Path
 
-from src.classes.classes import ClassManager, normalize_class_path, parse_args
+from src.classes.classes import (
+    ClassManager,
+    normalize_class_path,
+    parse_args,
+    validate_class_path
+)
 from src.classes.cleanup import Cleanup
 
 
 def _parse_oneshot(value: str) -> bool:
     return value.strip().lower() in {"1", "true", "yes", "on", "oneshot"}
+
+
+def _split_top_level(text: str) -> list[str]:
+    """Split `text` on top-level `;` outside `{...}` braces and quotes."""
+    parts: list[str] = []
+    buf: list[str] = []
+    depth = 0
+    in_quote: str | None = None
+
+    for ch in text:
+        if in_quote is not None:
+            buf.append(ch)
+            if ch == in_quote:
+                in_quote = None
+            continue
+        if ch in ('"', "'") and depth == 0:
+            in_quote = ch
+            buf.append(ch)
+        elif ch == "{":
+            depth += 1
+            buf.append(ch)
+        elif ch == "}":
+            depth = max(0, depth - 1)
+            buf.append(ch)
+        elif ch == ";" and depth == 0:
+            segment = "".join(buf).strip()
+            if segment:
+                parts.append(segment)
+            buf.clear()
+        else:
+            buf.append(ch)
+
+    tail = "".join(buf).strip()
+    if tail:
+        parts.append(tail)
+    return parts
 
 
 @dataclass
@@ -144,7 +185,6 @@ class AliasManager:
         for grp in touched_groups:
             self._save_group(grp)
         return len(keys)
-
     def add(
         self,
         name: str,
@@ -229,8 +269,11 @@ class AliasManager:
             name = tokens[0]
             body = tokens[1]
             group = tokens[2] if len(tokens) >= 3 else "always"
+            ok, err_or_group = validate_class_path(group)
+            if not ok:
+                return True, err_or_group            
             oneshot = _parse_oneshot(tokens[3]) if len(tokens) >= 4 else False
-            alias = self.add(name, body, group=group, oneshot=oneshot)
+            alias = self.add(name, body, group=err_or_group, oneshot=oneshot)
             oneshot_tag = " [oneshot]" if alias.oneshot else ""
             return (
                 True,
@@ -246,6 +289,27 @@ class AliasManager:
             return True, f"[Aliases] '{target}' is not defined."
 
         return False, ""
+
+    def expand_once(self, line: str) -> tuple[bool, list[str]]:
+        """If `line` invokes an active alias, expand one level and split on top-level `;`."""
+        stripped = line.strip()
+        if not stripped:
+            return False, [""]
+
+        parts = stripped.split(None, 1)
+        head = parts[0].lower()
+        rest = parts[1] if len(parts) > 1 else ""
+
+        alias = self._aliases.get(head)
+        if not alias or not self._is_alias_active(alias):
+            return False, [stripped]
+
+        if alias.oneshot:
+            self._aliases.pop(head, None)
+
+        substituted = self._substitute_args(alias.body, rest)
+        segments = _split_top_level(substituted)
+        return True, segments or [""]
 
     def expand(self, line: str) -> list[str]:
         return self._expand(line, depth=0, seen=frozenset())
@@ -271,10 +335,8 @@ class AliasManager:
 
         substituted = self._substitute_args(alias.body, rest)
         commands: list[str] = []
-        for segment in substituted.split(";"):
-            seg = segment.strip()
-            if seg:
-                commands.extend(self._expand(seg, depth + 1, seen | {head}))
+        for segment in _split_top_level(substituted):
+            commands.extend(self._expand(segment, depth + 1, seen | {head}))
         return commands or [""]
 
     @staticmethod
@@ -286,4 +348,3 @@ class AliasManager:
             value = tokens[idx - 1] if idx - 1 < len(tokens) else ""
             result = result.replace(placeholder, value)
         return result
-

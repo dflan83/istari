@@ -4,6 +4,40 @@ from pathlib import Path
 
 ClassItemHook = Callable[[str], int]
 
+RESERVED_CLASS_NAMES: frozenset[str] = frozenset({
+    "alias",
+    "aliases",
+    "trigger",
+    "triggers",
+    "trig",
+    "tr",
+    "temp",
+    "var",
+    "vars",
+    "variable",
+    "variables",
+    "timer",
+    "timers",
+    "class",
+    "classes",
+    "if",
+    "while",
+    "loop",
+    "forall",
+    "math",
+    "walk",
+    "safewalk",
+    "con",
+    "dis",
+})
+
+def validate_class_path(group: str) -> tuple[bool, str]:
+    norm = normalize_class_path(group)
+    for segment in norm.split("/"):
+        if segment.lower() in RESERVED_CLASS_NAMES:
+            return False, f"[Class] '{segment}' is a reserved keyword and cannot be used as a class name."
+    return True, norm
+
 
 def parse_args(text: str) -> list[str]:
     """Parse CMUD-style braced {arg} tokens (supporting nested braces) and bare words."""
@@ -109,7 +143,10 @@ class ClassManager:
         create: bool = False,
         startup: str | None = None,
     ) -> tuple[bool, str]:
-        norm = normalize_class_path(group)
+        ok, norm_or_err = validate_class_path(group)
+        if not ok:
+            return False, norm_or_err
+        norm = norm_or_err
         if norm not in self._classes:
             if not create:
                 return False, f"[Class] '{norm}' does not exist."
@@ -191,12 +228,16 @@ class ClassManager:
             tokens = parse_args(stripped[7:].strip())
             if not tokens:
                 return True, "[Class] Usage: #class {path} [1|0|enable|disable|remove]"
-            target = normalize_class_path(tokens[0])
+            ok, target_or_err = validate_class_path(tokens[0])
+            if not ok:
+                return True, target_or_err
+            target = target_or_err
             if len(tokens) == 1:
                 self.ensure_exists(target)
                 entry = self._classes[target]
                 own = "on" if entry.enabled else "off"
                 return True, f"[Class] {target}: {own}"
+
 
             enabled = self._classes[target].enabled if target in self._classes else True
             startup: str | None = None
