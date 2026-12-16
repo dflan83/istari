@@ -1,10 +1,12 @@
 from pathlib import Path
 import sys
+import configparser
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QActionGroup, QColor, QFont, QIntValidator, QTextCursor
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
+    QInputDialog,
     QDialogButtonBox,
     QHBoxLayout,
     QLabel,
@@ -100,21 +102,60 @@ class OptionsDialog(QDialog):
             return 1
         return max(1, min(10000, int(text)))
 
+def resolve_mud_profile(profile: str) -> tuple[bool, str, dict]:
+    """Resolve a MUD profile folder under ROOT / 'muds' / profile."""
+    cfg_path = ROOT / "muds" / profile / "mud.cfg"
+    if not cfg_path.is_file():
+        return False, f"[Connection] Profile not found: {cfg_path}", {}
+    cfg = configparser.ConfigParser()
+    cfg.read(cfg_path, encoding="utf-8")
+    try:
+        host = cfg.get("connection", "host").strip()
+        port = cfg.getint("connection", "port")
+    except (configparser.Error, ValueError) as exc:
+        return False, f"[Connection] Invalid mud.cfg for '{profile}': {exc}", {}
+
+    character = cfg.get("login", "character", fallback="").strip()
+    name_prompt = cfg.get("login", "name_prompt", fallback="name").strip()
+    password_prompt = cfg.get("login", "password_prompt", fallback="password").strip()
+
+    base_dir = ROOT / "muds" / profile
+    return True, "", {
+        "profile": profile,
+        "host": host,
+        "port": port,
+        "aliases_dir": base_dir / "aliases",
+        "map_dir": base_dir / "map",
+        "map_name": profile,
+        "character": character,
+        "name_prompt": name_prompt,
+        "password_prompt": password_prompt,
+    }
+
+
 class MudClient(QMainWindow):
     commandEntered = Signal(str)
 
     def __init__(
         self,
-        host: str,
-        port: int,
+        host: str = "",
+        port: int = 0,
         aliases_dir: Path | None = None,
         theme: Theme = DARK_SLATE,
+        profile_name: str | None = None,
     ):
         super().__init__()
+        self._login_char: str = ""
+        self._login_password: str = ""
+        self._name_prompt: str = "name"
+        self._password_prompt: str = "password"
+        self._login_stage: str = "idle"
         self.setWindowFlag(Qt.WindowType.FramelessWindowHint)
         self.host = host
         self.port = port
         self.theme = theme
+        self.profile_name = profile_name
+        self.mud_thread: MudThread | None = None
         self.clear_on_send = False
         self.buffer_lines = 1000
         self.room_short: str = ""
@@ -131,11 +172,29 @@ class MudClient(QMainWindow):
             triggers_dir=triggers_dir, classes=self.classes
         )
         self.cmd_parser = CmdParser(
-            self.aliases, classes=self.classes, triggers=self.triggers
+            self.aliases, classes=self.classes, triggers=self.triggers,
+            connect_handler=self.handle_connect,
+            disconnect_handler=self.handle_disconnect,
         )
         self.ansi = AnsiParser(self.theme)
         self._local_echo = True
         self.initUI()
+
+    def _prompt_login_password(self, character: str) -> str | None:
+        pwd, ok = QInputDialog.getText(
+            self,
+            "Auto-Login",
+            f"Password for {character} ({self.profile_name}):",
+            QLineEdit.EchoMode.Password,
+        )
+        if not ok or not pwd:
+            return None
+        return pwd
+
+    def _clear_login_state(self):
+        self._login_char = ""
+        self._login_password = ""
+        self._login_stage = "idle"
 
     def initUI(self):
         self.setWindowTitle(f"Istari - {self.host}:{self.port}")
@@ -249,6 +308,8 @@ class MudClient(QMainWindow):
         leftLayout.addLayout(inputRow)
 
         self.autoMapPanel = AutoMapPanel(self)
+        self.autoMapPanel.send_command = self.commandEntered.emit
+        self.commandEntered.connect(self.autoMapPanel.queue_command)
         self.cmd_parser.walk_handler = self.autoMapPanel.walk_to
         self.autoMapPanel.setVisible(False)
         self.autoMapPanel.apply_theme(self.theme)
@@ -269,6 +330,144 @@ class MudClient(QMainWindow):
         container.setLayout(layout)
         self.setCentralWidget(container)
         self.setStyleSheet(self.theme.stylesheet())
+        self._update_window_title()
+
+    def _load_script_managers(self, aliases_dir: Path | None):
+        state_file = (
+            aliases_dir.parent / "classes.istar" if aliases_dir is not None else None
+        )
+        triggers_dir = (
+            aliases_dir.parent / "triggers" if aliases_dir is not None else None
+        )
+        self.classes = ClassManager(state_file=state_file)
+        self.aliases = AliasManager(aliases_dir=aliases_dir, classes=self.classes)
+        self.triggers = TriggerManager(
+            triggers_dir=triggers_dir, classes=self.classes
+        )
+        if hasattr(self, "cmd_parser"):
+            self.cmd_parser.classes = self.classes
+            self.cmd_parser.aliases = self.aliases
+            self.cmd_parser.triggers = self.triggers
+
+    def is_connected(self) -> bool:
+        return self.mud_thread is not None and self.mud_thread.isRunning()
+
+    def handle_disconnect(self) -> tuple[bool, str]:
+        if not self.is_connected():
+            return False, "[Connection] Not currently connected."
+        self.disconnect_session()
+        return True, f"[Connection] Disconnected from {self.host}:{self.port}."
+
+    def disconnect_session(self):
+        thread = self.mud_thread
+        self.mud_thread = None
+        if thread is not None:
+            try:
+                self.commandEntered.disconnect(thread.sendMessage)
+            except (RuntimeError, TypeError):
+                pass
+            thread.stop()
+            thread.deleteLater()
+        self._login_stage = "idle"    
+        self.setLocalEcho(True)
+        self._update_window_title()
+
+    def handle_connect(self, args: list[str]) -> tuple[bool, str]:
+        if len(args) == 0:
+            if not self.host or not self.port:
+                return False, "[Connection] Usage: #con {mud_name}  or  #con {host} {port}"
+            if self.is_connected():
+                return False, f"[Connection] Already connected to {self.host}:{self.port}. Use #dis first."
+            if self._login_char and not self._login_password:
+                pwd = self._prompt_login_password(self._login_char)
+                if pwd is not None:
+                    self._login_password = pwd
+            self._login_stage = "awaiting_name" if (self._login_char and self._login_password) else "idle"
+            self.connect_session(self.host, self.port)
+            return True, ""
+
+        if len(args) == 1:
+            ok, err, info = resolve_mud_profile(args[0])
+            if not ok:
+                return False, err
+            if self.is_connected():
+                self.disconnect_session()
+
+            self.profile_name = info["profile"]
+            self._load_script_managers(info["aliases_dir"])
+            self.autoMapPanel.default_dir = info["map_dir"]
+            self.autoMapPanel.default_map_name = info["map_name"]
+
+            char = info["character"]
+            if char:
+                if char != self._login_char or not self._login_password:
+                    pwd = self._prompt_login_password(char)
+                    if pwd is not None:
+                        self._login_char = char
+                        self._login_password = pwd
+                    else:
+                        self._clear_login_state()
+                self._name_prompt = info["name_prompt"]
+                self._password_prompt = info["password_prompt"]
+                self._login_stage = "awaiting_name" if self._login_password else "idle"
+            else:
+                self._clear_login_state()
+
+            self.connect_session(info["host"], info["port"])
+            return True, f"[Connection] Loaded profile '{self.profile_name}'."
+
+        if len(args) == 2:
+            host = args[0].strip()
+            try:
+                port = int(args[1].strip())
+            except ValueError:
+                return False, "[Connection] Port must be an integer."
+            if not host or not (1 <= port <= 65535):
+                return False, "[Connection] Invalid host or port."
+            if self.is_connected():
+                self.disconnect_session()
+            self.profile_name = None
+            self._clear_login_state()
+            self.connect_session(host, port)
+            return True, ""
+
+        return False, "[Connection] Usage: #con [mud_name | host port]"
+
+    def connect_session(self, host: str, port: int):
+        self.host = host
+        self.port = port
+        self._update_window_title()
+
+        thread = MudThread(host, port)
+        thread.newMessage.connect(self.appendOutput)
+        thread.echoChanged.connect(self.setLocalEcho)
+        thread.roomUpdated.connect(self._on_room_updated)
+        thread.disconnected.connect(self._on_thread_disconnected)
+        self.commandEntered.connect(thread.sendMessage)
+
+        self.mud_thread = thread
+        thread.start()
+
+    def _on_thread_disconnected(self):
+        self._login_stage = "idle"
+        self.setLocalEcho(True)
+        self._update_window_title()
+
+    def _on_room_updated(self, short: str, exits) -> None:
+        exits_copy: dict[str, str] = {}
+        for direction, exit_type in exits:
+            kind = (exit_type or "walk").lower()
+            if exits_copy.get(direction) == "walk":
+                continue
+            exits_copy[direction] = kind
+        self.room_short = short
+        self.room_exits = exits_copy
+        self.autoMapPanel.on_room_updated(short, exits_copy)
+
+    def _update_window_title(self):
+        status = f"{self.host}:{self.port}" if self.host and self.port else "Disconnected"
+        self.setWindowTitle(f"Istari - {status}")
+        self.titleLabel.setText(f"Istari Client — {status}")
 
     def applyTheme(self, theme: Theme):
         self.theme = theme
@@ -345,6 +544,7 @@ class MudClient(QMainWindow):
 
         if plain_parts:
             plain_text = "".join(plain_parts)
+            self._process_auto_login(plain_text)
             self.autoMapPanel.handle_output_line(plain_text)
             for fired in self.triggers.process_text(plain_text):
                 self._echoLine(f"[trigger] {fired}", self.theme.accent)
@@ -355,6 +555,20 @@ class MudClient(QMainWindow):
                     if cmd != fired.strip():
                         self._echoLine(f"[alias] {cmd}", self.theme.text_muted)
                     self.commandEntered.emit(cmd)
+
+    def _process_auto_login(self, plain_text: str):
+        if self._login_stage == "idle":
+            return
+        low = plain_text.lower()
+        if self._login_stage == "awaiting_name":
+            if self._name_prompt.lower() in low:
+                self._login_stage = "awaiting_password"
+                self.commandEntered.emit(self._login_char)
+        elif self._login_stage == "awaiting_password":
+            if self._password_prompt.lower() in low:
+                self._login_stage = "idle"
+                self.commandEntered.emit(self._login_password)
+
 
     def _appendPlain(self, text: str):
         cursor = self.textEdit.textCursor()
@@ -375,61 +589,21 @@ class MudClient(QMainWindow):
 
 
 if __name__ == "__main__":
-    import configparser
+    app = QApplication(sys.argv)
+    mud_client = MudClient()
+    app.aboutToQuit.connect(mud_client.disconnect_session)
+    mud_client.show()
 
-    aliases_dir: Path | None = None
-    map_dir: Path | None = None
-    map_name = "map"
     if len(sys.argv) == 2:
-        profile = sys.argv[1]
-        cfg_path = ROOT / "muds" / profile / "mud.cfg"
-        if not cfg_path.is_file():
-            print(f"Config not found: {cfg_path}")
-            sys.exit(1)
-        cfg = configparser.ConfigParser()
-        cfg.read(cfg_path, encoding="utf-8")
-        host = cfg.get("connection", "host")
-        port = cfg.getint("connection", "port")
-        aliases_dir = ROOT / "muds" / profile / "aliases"
-        map_dir = ROOT / "muds" / profile / "map"
-        map_name = profile
+        ok, msg = mud_client.handle_connect([sys.argv[1]])
+        if not ok:
+            mud_client.appendOutput(f"{msg}\n")
     elif len(sys.argv) == 3:
-        host = sys.argv[1]
-        try:
-            port = int(sys.argv[2])
-        except ValueError:
-            print("Port must be an integer.")
-            sys.exit(1)
-    else:
-        print("Usage: python -m src.main <mud_name>  OR  <host> <port>")
+        ok, msg = mud_client.handle_connect([sys.argv[1], sys.argv[2]])
+        if not ok:
+            mud_client.appendOutput(f"{msg}\n")
+    elif len(sys.argv) > 3:
+        print("Usage: python -m src.main [<mud_name> | <host> <port>]")
         sys.exit(1)
 
-    app = QApplication(sys.argv)
-    mud_client = MudClient(host, port, aliases_dir=aliases_dir)
-    if map_dir is not None:
-        mud_client.autoMapPanel.default_dir = map_dir
-    mud_client.autoMapPanel.default_map_name = map_name
-    mud_client.autoMapPanel.send_command = mud_client.commandEntered.emit
-    mud_client.show()
-    mud_thread = MudThread(host, port)
-    mud_thread.newMessage.connect(mud_client.appendOutput)
-    mud_thread.echoChanged.connect(mud_client.setLocalEcho)
-
-    def _on_room_updated(short: str, exits) -> None:
-        exits_copy: dict[str, str] = {}
-        for direction, exit_type in exits:
-            kind = (exit_type or "walk").lower()
-            if exits_copy.get(direction) == "walk":
-                continue
-            exits_copy[direction] = kind
-        mud_client.room_short = short
-        mud_client.room_exits = exits_copy
-        mud_client.autoMapPanel.on_room_updated(short, exits_copy)
-
-    mud_thread.roomUpdated.connect(_on_room_updated)
-
-    mud_client.commandEntered.connect(mud_thread.sendMessage)
-    mud_client.commandEntered.connect(mud_client.autoMapPanel.queue_command)
-    app.aboutToQuit.connect(mud_thread.stop)
-    mud_thread.start()
     sys.exit(app.exec())
