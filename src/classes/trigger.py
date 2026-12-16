@@ -2,7 +2,13 @@ from dataclasses import dataclass
 from pathlib import Path
 import re
 
-from src.classes.classes import ClassManager, normalize_class_path, parse_args
+from src.classes.alias import _split_top_level
+from src.classes.classes import (
+    ClassManager,
+    normalize_class_path,
+    parse_args,
+    validate_class_path
+)
 from src.classes.cleanup import Cleanup
 
 _TOKEN_PATTERNS = {
@@ -294,8 +300,11 @@ class TriggerManager:
                     if len(tokens) >= 3 and tokens[2].strip()
                     else "always"
                 )
+                ok, err_or_group = validate_class_path(group)
+                if not ok:
+                    return True, err_or_group
                 opts = _parse_options(tokens[3]) if len(tokens) >= 4 else set()
-                trig = self.add(pattern, body, group=group, options=opts, oneshot=False)
+                trig = self.add(pattern, body, group=err_or_group, options=opts, oneshot=False)
                 return (
                     True,
                     f"[Triggers] Added [{trig.group}]: {{{trig.pattern}}} -> {{{trig.body}}}",
@@ -348,10 +357,9 @@ class TriggerManager:
             if not match:
                 continue
             substituted = self._substitute(trig.body, match)
-            for segment in substituted.split(";"):
-                seg = segment.strip()
-                if seg:
-                    commands.append(seg)
+            for seg in _split_top_level(substituted):
+                commands.append(seg)
+
             if trig.oneshot:
                 to_remove.append(trig)
             if "notrig" in trig.options:

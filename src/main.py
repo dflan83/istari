@@ -35,6 +35,7 @@ from src.classes.history import HistoryLineEdit
 from src.classes.telnet import MudThread
 from src.classes.theme import DARK_SLATE, THEMES, Theme
 from src.classes.trigger import TriggerManager
+from src.classes.variables import VariableManager
 
 
 class TitleBar(QWidget):
@@ -102,6 +103,7 @@ class OptionsDialog(QDialog):
             return 1
         return max(1, min(10000, int(text)))
 
+
 def resolve_mud_profile(profile: str) -> tuple[bool, str, dict]:
     """Resolve a MUD profile folder under ROOT / 'muds' / profile."""
     cfg_path = ROOT / "muds" / profile / "mud.cfg"
@@ -132,7 +134,6 @@ def resolve_mud_profile(profile: str) -> tuple[bool, str, dict]:
         "password_prompt": password_prompt,
     }
 
-
 class MudClient(QMainWindow):
     commandEntered = Signal(str)
 
@@ -160,19 +161,13 @@ class MudClient(QMainWindow):
         self.buffer_lines = 1000
         self.room_short: str = ""
         self.room_exits: dict[str, str] = {}
-        state_file = (
-            aliases_dir.parent / "classes.istar" if aliases_dir is not None else None
-        )
-        triggers_dir = (
-            aliases_dir.parent / "triggers" if aliases_dir is not None else None
-        )
-        self.classes = ClassManager(state_file=state_file)
-        self.aliases = AliasManager(aliases_dir=aliases_dir, classes=self.classes)
-        self.triggers = TriggerManager(
-            triggers_dir=triggers_dir, classes=self.classes
-        )
+
+        self._load_script_managers(aliases_dir)
         self.cmd_parser = CmdParser(
-            self.aliases, classes=self.classes, triggers=self.triggers,
+            self.aliases,
+            classes=self.classes,
+            triggers=self.triggers,
+            variables=self.variables,
             connect_handler=self.handle_connect,
             disconnect_handler=self.handle_disconnect,
         )
@@ -332,6 +327,29 @@ class MudClient(QMainWindow):
         self.setStyleSheet(self.theme.stylesheet())
         self._update_window_title()
 
+    def _system_variables(self) -> dict[str, object]:
+        zone_name = ""
+        if (
+            hasattr(self, "autoMapPanel")
+            and self.autoMapPanel.map_db is not None
+            and self.autoMapPanel.active_room_id is not None
+        ):
+            room = self.autoMapPanel.map_db.get_room(self.autoMapPanel.active_room_id)
+            if room is not None:
+                zone_name = str(room["ZoneName"])
+        return {
+            "room": self.room_short,
+            "roomzone": zone_name,
+            "roomid": (
+                self.autoMapPanel.active_room_id or 0
+                if hasattr(self, "autoMapPanel")
+                else 0
+            ),
+            "host": self.host,
+            "port": self.port,
+            "profile": self.profile_name or "",
+        }
+
     def _load_script_managers(self, aliases_dir: Path | None):
         state_file = (
             aliases_dir.parent / "classes.istar" if aliases_dir is not None else None
@@ -339,15 +357,36 @@ class MudClient(QMainWindow):
         triggers_dir = (
             aliases_dir.parent / "triggers" if aliases_dir is not None else None
         )
+        variables_dir = (
+            aliases_dir.parent / "variables" if aliases_dir is not None else None
+        )
         self.classes = ClassManager(state_file=state_file)
         self.aliases = AliasManager(aliases_dir=aliases_dir, classes=self.classes)
         self.triggers = TriggerManager(
             triggers_dir=triggers_dir, classes=self.classes
         )
+        self.variables = VariableManager(
+            variables_dir=variables_dir,
+            classes=self.classes,
+            sys_vars_provider=self._system_variables,
+        )
+        self.classes.register_item_hooks(
+            on_unclass=self.aliases.unclass_group,
+            on_delclass=self.aliases.delete_group,
+        )
+        self.classes.register_item_hooks(
+            on_unclass=self.triggers.unclass_group,
+            on_delclass=self.triggers.delete_group,
+        )
+        self.classes.register_item_hooks(
+            on_unclass=self.variables.unclass_group,
+            on_delclass=self.variables.delete_group,
+        )
         if hasattr(self, "cmd_parser"):
             self.cmd_parser.classes = self.classes
             self.cmd_parser.aliases = self.aliases
             self.cmd_parser.triggers = self.triggers
+            self.cmd_parser.variables = self.variables
 
     def is_connected(self) -> bool:
         return self.mud_thread is not None and self.mud_thread.isRunning()
@@ -368,7 +407,7 @@ class MudClient(QMainWindow):
                 pass
             thread.stop()
             thread.deleteLater()
-        self._login_stage = "idle"    
+        self._login_stage = "idle"
         self.setLocalEcho(True)
         self._update_window_title()
 
@@ -515,6 +554,7 @@ class MudClient(QMainWindow):
         self.commandLineEdit.setEchoMode(mode)
 
     def sendCommand(self):
+        self._login_stage = "idle"
         raw = self.commandLineEdit.text()
         if not self._local_echo or self.clear_on_send:
             self.commandLineEdit.clear()
@@ -526,11 +566,14 @@ class MudClient(QMainWindow):
             self.commandLineEdit.record(raw)
         if feedback:
             self._appendPlain(f"\n{feedback}\n")
-        expanded = self._local_echo and to_send != [raw.strip()]
+        head = raw.strip().split(None, 1)[0].lower() if raw.strip() else ""
+        is_alias = head in self.aliases._aliases
+        expanded = self._local_echo and is_alias and to_send != [raw.strip()]
         for cmd in to_send:
             if expanded and cmd:
                 self._echoLine(f"[alias] {cmd}", self.theme.text_muted)
             self.commandEntered.emit(cmd)
+
 
     def appendOutput(self, text: str):
         cursor = self.textEdit.textCursor()
@@ -551,10 +594,13 @@ class MudClient(QMainWindow):
                 _, feedback, to_send = self.cmd_parser.parse(fired, True)
                 if feedback:
                     self._appendPlain(f"\n{feedback}\n")
+                fired_head = fired.strip().split(None, 1)[0].lower() if fired.strip() else ""
+                is_alias = fired_head in self.aliases._aliases
                 for cmd in to_send:
-                    if cmd != fired.strip():
+                    if is_alias and cmd != fired.strip():
                         self._echoLine(f"[alias] {cmd}", self.theme.text_muted)
                     self.commandEntered.emit(cmd)
+
 
     def _process_auto_login(self, plain_text: str):
         if self._login_stage == "idle":
@@ -565,10 +611,9 @@ class MudClient(QMainWindow):
                 self._login_stage = "awaiting_password"
                 self.commandEntered.emit(self._login_char)
         elif self._login_stage == "awaiting_password":
-            if self._password_prompt.lower() in low:
+            if not self._local_echo and self._password_prompt.lower() in low:
                 self._login_stage = "idle"
                 self.commandEntered.emit(self._login_password)
-
 
     def _appendPlain(self, text: str):
         cursor = self.textEdit.textCursor()
@@ -607,3 +652,4 @@ if __name__ == "__main__":
         sys.exit(1)
 
     sys.exit(app.exec())
+
