@@ -41,11 +41,19 @@ class CmdParser:
             _ok, feedback = self.connect_handler(args)
             return local_echo, feedback, []
 
-        if self.walk_handler is not None and lower.startswith("#walk"):
+        if self.walk_handler is not None and (
+            lower == "#safewalk" or lower.startswith("#safewalk ")
+        ):
+            rest = stripped[9:].strip()
+            _ok, feedback = self.walk_handler(rest, True)
+            return local_echo, feedback, []
+
+        if self.walk_handler is not None and (
+            lower == "#walk" or lower.startswith("#walk ")
+        ):
             rest = stripped[5:].strip()
-            if not rest or stripped[5:6] in ("", " ", "\t"):
-                _ok, feedback = self.walk_handler(rest)
-                return local_echo, feedback, []
+            _ok, feedback = self.walk_handler(rest, False)
+            return local_echo, feedback, []
 
         if self.classes is not None:
             handled, feedback = self.classes.handle_command(raw)
