@@ -11,6 +11,8 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QCheckBox,
+    QMenu,
+    QMenuBar,
     QComboBox,
     QFormLayout,
     QScrollArea,
@@ -32,6 +34,7 @@ from PySide6.QtWidgets import (
 )
 
 from src.classes.mapdb import MapDB
+from src.classes.pathfinding import Pathfinder
 
 MAP_EXTENSION = ".dbi"
 MAP_FILE_FILTER = "Istari Map (*.dbi);;All Files (*)"
@@ -385,12 +388,25 @@ class MapCanvas(QGraphicsView):
         self.can_edit: Callable[[], bool] = lambda: False        
         self.snap_to_grid: Callable[[], bool] = lambda: True
         self.on_room_clicked: Callable[[int], None] = lambda _obj_id: None
+        self.on_room_double_clicked: Callable[[int], None] = lambda _obj_id: None
         self.on_room_moved: Callable[[int, int, int], None] = (
             lambda _obj_id, _x, _y: None
         )
+        self.on_set_location: Callable[[int], None] = lambda _obj_id: None
         self._drag_room_id: int | None = None
         self._drag_start_grid: tuple[int, int] | None = None
         self._drag_ghost = None
+
+    def mouseDoubleClickEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            scene_pos = self.mapToScene(event.position().toPoint())
+            for item in self._scene.items(scene_pos):
+                obj_id = item.data(0)
+                if obj_id is not None:
+                    self.on_room_double_clicked(int(obj_id))
+                    event.accept()
+                    return
+        super().mouseDoubleClickEvent(event)
 
     def mouseMoveEvent(self, event) -> None:
         if self._drag_room_id is not None and self._drag_ghost is not None:
@@ -477,6 +493,39 @@ class MapCanvas(QGraphicsView):
             return
         super().mouseReleaseEvent(event)
 
+    def contextMenuEvent(self, event) -> None:
+        scene_pos = self.mapToScene(event.pos())
+        for item in self._scene.items(scene_pos):
+            obj_id = item.data(0)
+            if obj_id is not None:
+                room_id = int(obj_id)
+                menu = QMenu(self)
+                menu.setStyleSheet(
+                    """
+                    QMenu {
+                        background-color: #252A34;
+                        color: #E6EDF3;
+                        border: 1px solid #3A4150;
+                        padding: 4px;
+                    }
+                    QMenu::item {
+                        padding: 4px 16px;
+                        border-radius: 3px;
+                    }
+                    QMenu::item:selected {
+                        background-color: #263B52;
+                        color: #58A6FF;
+                    }
+                    """
+                )
+                act_set_loc = menu.addAction("Set as Location")
+                act_set_loc.triggered.connect(
+                    lambda _checked=False, rid=room_id: self.on_set_location(rid)
+                )
+                menu.exec(event.globalPos())
+                event.accept()
+                return
+        super().contextMenuEvent(event)
 
     def render_level(
         self,
@@ -484,6 +533,7 @@ class MapCanvas(QGraphicsView):
         exits: list,
         active_room_id: int | None,
         center_on_active: bool = True,
+        path_room_ids: set[int] | None = None,
     ) -> None:
         self._scene.clear()
         if not rooms:
@@ -549,21 +599,27 @@ class MapCanvas(QGraphicsView):
                 self._scene.addLine(sx, sy - 3.5, sx, sy + 3.5, stub_pen)
 
         room_pen = QPen(QColor("#C9D1D9"), 1.5)
+        path_pen = QPen(QColor("#58A6FF"), 2.2)
         active_pen = QPen(QColor("#D4AF37"), 2.5)
         room_brush = QBrush(QColor("#2B303A"))
+        path_brush = QBrush(QColor("#243447"))
         active_brush = QBrush(QColor("#3E4C5E"))
+        highlighted = path_room_ids or set()
 
         for room in rooms:
             obj_id = int(room["ObjID"])
             cx, cy = centers[obj_id]
             is_active = obj_id == active_room_id
+            is_path = obj_id in highlighted
+            pen = active_pen if is_active else (path_pen if is_path else room_pen)
+            brush = active_brush if is_active else (path_brush if is_path else room_brush)
             rect_item = self._scene.addRect(
                 cx - half,
                 cy - half,
                 self.ROOM_SIZE,
                 self.ROOM_SIZE,
-                active_pen if is_active else room_pen,
-                active_brush if is_active else room_brush,
+                pen,
+                brush,
             )
             rect_item.setData(0, obj_id)
             rect_item.setToolTip(
@@ -606,6 +662,9 @@ class AutoMapPanel(QWidget):
         self._pending_reverse: tuple[int, str, int] | None = None
         self.active_room_id: int | None = None
         self.active_zone_id: int | None = None
+        self._suppress_queue: bool = False
+        self._walk_path_ids: set[int] = set()
+        self._remaining_walk_steps: int = 0
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -685,12 +744,14 @@ class AutoMapPanel(QWidget):
         layout.addWidget(self.tool_bar)
 
         self.canvas = MapCanvas(self)
+        self.canvas.on_room_double_clicked = lambda oid: self.walk_to(str(oid))
         self.canvas.can_edit = self._can_drag_rooms
         self.canvas.snap_to_grid = self.btn_grid_snap.isChecked
         self.canvas.on_room_moved = self._move_room
         layout.addWidget(self.canvas, 1)
         self.btn_room_edit.toggled.connect(self._on_room_edit_toggled)
         self.canvas.on_room_clicked = self._load_room_editor
+        self.canvas.on_set_location = self.set_location
         self.room_editor = RoomEditPane(self)
         self.room_editor.setVisible(False)
         self.room_editor.on_save = self._save_room_edit
@@ -699,6 +760,63 @@ class AutoMapPanel(QWidget):
         self.room_editor.on_cancel = lambda: self.btn_room_edit.setChecked(False)
         layout.addWidget(self.room_editor,1)
 
+    def walk_to(self, target: str, safe: bool = False) -> tuple[bool, str]:
+        if self.map_db is None or self.active_room_id is None:
+            return False, "No active map or current room."
+
+        pf = Pathfinder(self.map_db)
+        target_id, err = pf.resolve_target(target, active_zone_id=self.active_zone_id)
+        if target_id is None:
+            return False, err
+
+        result = pf.find_path(self.active_room_id, target_id, walk_only=True)
+        if not result.ok or result.directions is None:
+            return False, result.message
+
+        if safe:
+            self._walk_path_ids = set(result.room_ids or [])
+            self._remaining_walk_steps = len(result.directions)
+            self.render_map()
+            for direction in result.directions:
+                self.send_command(direction)
+            return True, f"[SafeWalk] {result.message}"
+
+        # Fast #walk mode: jump player marker immediately to destination
+        self._move_queue.clear()
+        self._pending_reverse = None
+        self._remaining_walk_steps = 0
+        self._walk_path_ids = set(result.room_ids or [])
+        self.active_room_id = target_id
+        dest_room = self.map_db.get_room(target_id)
+        if dest_room is not None:
+            self.active_zone_id = int(dest_room["ZoneID"])
+        self.render_map(center_on_active=True)
+
+        self._suppress_queue = True
+        try:
+            for direction in result.directions:
+                self.send_command(direction)
+        finally:
+            self._suppress_queue = False
+
+        return True, f"[Walk] {result.message}"
+
+
+    def set_location(self, obj_id: int) -> None:
+        if self.map_db is None:
+            return
+        room = self.map_db.get_room(obj_id)
+        if room is None:
+            return
+        self._move_queue.clear()
+        self._pending_reverse = None
+        self._remaining_walk_steps = 0
+        self._walk_path_ids.clear()
+        self.active_room_id = obj_id
+        self.active_zone_id = int(room["ZoneID"])
+        self.render_map(center_on_active=True)
+        if self.btn_room_edit.isChecked():
+            self._load_room_editor(obj_id)
 
     def _on_room_edit_toggled(self, checked: bool) -> None:
         self.room_editor.setVisible(checked)
@@ -848,6 +966,8 @@ class AutoMapPanel(QWidget):
             self.map_db.save()
 
     def queue_command(self, cmd: str) -> None:
+        if self._suppress_queue:
+            return
         canon = CANONICAL_DIRS.get(cmd.strip().lower())
         if canon is not None:
             self._move_queue.append(canon)
@@ -858,6 +978,10 @@ class AutoMapPanel(QWidget):
         lowered = plain_text.lower()
         if any(phrase in lowered for phrase in MOVE_FAIL_PHRASES):
             self._move_queue.popleft()
+            if self._remaining_walk_steps > 0:
+                self._remaining_walk_steps = 0
+                self._walk_path_ids.clear()
+                self.render_map()
 
     def record_exits(self, exits: dict[str, str], force: bool = False) -> None:
         walk_exits: set[str] = set()
@@ -931,6 +1055,12 @@ class AutoMapPanel(QWidget):
             return None
 
         direction = self._move_queue.popleft()
+
+        if self._remaining_walk_steps > 0:
+            self._remaining_walk_steps -= 1
+        elif self._walk_path_ids:
+            self._walk_path_ids.clear()
+        
         target_id = self.map_db.get_linked_exit_target(
             self.active_room_id, direction
         )
@@ -1004,5 +1134,10 @@ class AutoMapPanel(QWidget):
         rooms = self.map_db.get_rooms_on_level(z, zone_id=zone_id)
         exits = self.map_db.get_exits_for_rooms([int(r["ObjID"]) for r in rooms])
         self.canvas.render_level(
-            rooms, exits, self.active_room_id, center_on_active=center_on_active
+            rooms,
+            exits,
+            self.active_room_id,
+            center_on_active=center_on_active,
+            path_room_ids=self._walk_path_ids,
         )
+

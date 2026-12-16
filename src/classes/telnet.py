@@ -77,6 +77,7 @@ class MudThread(QThread):
     newMessage = Signal(str)
     echoChanged = Signal(bool)
     roomUpdated = Signal(str, list)
+    disconnected = Signal()
 
     def __init__(self, host: str, port: int):
         super().__init__()
@@ -162,6 +163,7 @@ class MudThread(QThread):
                 self.newMessage.emit(f"\n[Connection error: {exc}]\n")
         finally:
             self.sock = None
+            self.disconnected.emit()
 
 
 
