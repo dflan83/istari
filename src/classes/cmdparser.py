@@ -1,7 +1,11 @@
+import re
+from typing import Any
+
 from src.classes.alias import AliasManager, _split_top_level as split_commands
 from src.classes.classes import ClassManager, parse_args
+from src.classes.expr import ExprError, ExprEvaluator
 from src.classes.trigger import TriggerManager
-from src.classes.variables import VariableManager
+from src.classes.variables import VariableManager, format_typed_value
 
 _DEFER_EXPANSION_PREFIXES = (
     "#alias ",
@@ -10,7 +14,14 @@ _DEFER_EXPANSION_PREFIXES = (
     "#tr ",
     "#temp ",
     "#math ",
+    "#if ",
+    "#loop ",
+    "#forall ",
+    "#while ",
 )
+
+MAX_LOOP_ITERS = 1000
+_LOOP_VAR_RE = re.compile(r"%i\b", re.IGNORECASE)
 
 
 class CmdParser:
@@ -31,6 +42,32 @@ class CmdParser:
         self.walk_handler = walk_handler
         self.connect_handler = connect_handler
         self.disconnect_handler = disconnect_handler
+        self.expr = ExprEvaluator(self._lookup_var)
+
+    def _lookup_var(self, name: str) -> Any:
+        if self.variables is None:
+            raise KeyError(name)
+        if hasattr(self.variables, "get_raw"):
+            return self.variables.get_raw(name)
+        if name.startswith("%"):
+            key = name[1:].lower()
+            sys_vars = {
+                k.lower(): v for k, v in self.variables.sys_vars_provider().items()
+            }
+            if key in sys_vars:
+                return sys_vars[key]
+            raise KeyError(name)
+        var = self.variables.resolve(name.lstrip("@"))
+        if var is None:
+            raise KeyError(f"@{name}")
+        return var.value
+
+    @staticmethod
+    def _apply_locals(text: str, locals_map: dict[str, Any] | None) -> str:
+        if not locals_map or "%i" not in locals_map or "%i" not in text.lower():
+            return text
+        replacement = format_typed_value(locals_map["%i"])
+        return _LOOP_VAR_RE.sub(lambda _m: replacement, text)
 
     def parse(self, raw: str, local_echo: bool = True) -> tuple[bool, str, list[str]]:
         """Return (record_history, local_feedback, server_commands)."""
@@ -44,23 +81,60 @@ class CmdParser:
         feedback_list: list[str] = []
         server_cmds: list[str] = []
         for seg in segments:
-            fb, cmds = self._parse_single(seg, depth=0)
+            fb, cmds = self._parse_single(seg, depth=0, locals_map=None)
             if fb:
                 feedback_list.append(fb)
             server_cmds.extend(cmds)
 
         return local_echo, "\n".join(feedback_list), server_cmds
 
-    def _parse_single(self, raw: str, depth: int = 0) -> tuple[str, list[str]]:
+    def _run_block(
+        self,
+        segments: list[str],
+        depth: int,
+        locals_map: dict[str, Any] | None,
+    ) -> tuple[list[str], list[str]]:
+        feedback_list: list[str] = []
+        server_cmds: list[str] = []
+        for seg in segments:
+            fb, cmds = self._parse_single(seg, depth=depth, locals_map=locals_map)
+            if fb:
+                feedback_list.append(fb)
+            server_cmds.extend(cmds)
+        return feedback_list, server_cmds
+
+    def _parse_single(
+        self,
+        raw: str,
+        depth: int = 0,
+        locals_map: dict[str, Any] | None = None,
+    ) -> tuple[str, list[str]]:
         if depth > 10:
             return "[CmdParser] Max alias recursion depth reached.", []
 
         stripped = raw.strip()
         lower = stripped.lower()
 
-        if self.variables is not None and not lower.startswith(_DEFER_EXPANSION_PREFIXES):
-            stripped = self.variables.expand(stripped)
+        if not lower.startswith(_DEFER_EXPANSION_PREFIXES):
+            stripped = self._apply_locals(stripped, locals_map)
+            if self.variables is not None:
+                stripped = self.variables.expand(stripped)
             lower = stripped.lower()
+
+        if lower == "#if" or lower.startswith("#if "):
+            return self._handle_if(stripped[3:].strip(), depth, locals_map)
+
+        if lower == "#loop" or lower.startswith("#loop "):
+            return self._handle_loop(stripped[5:].strip(), depth, locals_map)
+
+        if lower == "#forall" or lower.startswith("#forall "):
+            return self._handle_forall(stripped[7:].strip(), depth, locals_map)
+
+        if lower == "#while" or lower.startswith("#while "):
+            return self._handle_while(stripped[6:].strip(), depth, locals_map)
+
+        if lower.startswith("#math ") and self.variables is not None:
+            return self._handle_math(stripped[6:].strip(), locals_map)
 
         if self.disconnect_handler is not None and (
             lower == "#dis" or lower.startswith("#dis ")
@@ -112,11 +186,150 @@ class CmdParser:
         if not matched_alias:
             return "", [stripped]
 
+        feedback_list, server_cmds = self._run_block(
+            expanded_segments, depth + 1, locals_map
+        )
+        return "\n".join(feedback_list), server_cmds
+    def _handle_math(
+        self, rest: str, locals_map: dict[str, Any] | None
+    ) -> tuple[str, list[str]]:
+        assert self.variables is not None
+        tokens = parse_args(rest)
+        if len(tokens) < 2:
+            return "[Variables] Usage: #math {name} {expression}", []
+        name = tokens[0].lstrip("@").strip()
+        try:
+            result = self.expr.eval_value(tokens[1], locals_map=locals_map)
+        except ExprError as exc:
+            return f"[Variables] Math error: {exc}", []
+        if isinstance(result, float) and result.is_integer():
+            result = int(result)
+        existing = self.variables.resolve(name)
+        group = existing.group if existing is not None else "always"
+        var = self.variables.set_var(name, result, group=group)
+        return f"[Variables] @{var.name} = {format_typed_value(var.value)}", []
+
+    def _handle_if(
+        self, rest: str, depth: int, locals_map: dict[str, Any] | None
+    ) -> tuple[str, list[str]]:
+        tokens = parse_args(rest)
+        if len(tokens) < 2:
+            return "[CmdParser] Usage: #if {condition} {then_commands} [{else_commands}]", []
+        cond_expr = tokens[0]
+        then_body = tokens[1]
+        else_body = tokens[2] if len(tokens) >= 3 else ""
+        try:
+            passed = self.expr.eval_bool(cond_expr, locals_map=locals_map)
+        except ExprError as exc:
+            return f"[CmdParser] #if error: {exc}", []
+        chosen = then_body if passed else else_body
+        if not chosen.strip():
+            return "", []
+        feedback_list, server_cmds = self._run_block(
+            split_commands(chosen), depth + 1, locals_map
+        )
+        return "\n".join(feedback_list), server_cmds
+
+    def _handle_loop(
+        self, rest: str, depth: int, locals_map: dict[str, Any] | None
+    ) -> tuple[str, list[str]]:
+        tokens = parse_args(rest)
+        if len(tokens) < 3:
+            return "[CmdParser] Usage: #loop {start} {end} {commands}", []
+        try:
+            start_val = int(self.expr.eval_value(tokens[0], locals_map=locals_map))
+            end_val = int(self.expr.eval_value(tokens[1], locals_map=locals_map))
+        except (ExprError, TypeError, ValueError) as exc:
+            return f"[CmdParser] #loop error: {exc}", []
+
+        count = abs(end_val - start_val) + 1
+        if count > MAX_LOOP_ITERS:
+            return f"[CmdParser] #loop exceeds max iterations ({MAX_LOOP_ITERS}).", []
+
+        body_segments = split_commands(tokens[2])
+        if not body_segments:
+            return "", []
+
+        step = 1 if end_val >= start_val else -1
+        base_locals = dict(locals_map) if locals_map else {}
         feedback_list: list[str] = []
         server_cmds: list[str] = []
-        for seg in expanded_segments:
-            fb, cmds = self._parse_single(seg, depth + 1)
-            if fb:
-                feedback_list.append(fb)
+
+        for idx in range(start_val, end_val + step, step):
+            base_locals["%i"] = idx
+            fb, cmds = self._run_block(body_segments, depth + 1, base_locals)
+            feedback_list.extend(fb)
             server_cmds.extend(cmds)
+
+        return "\n".join(feedback_list), server_cmds
+
+    def _handle_forall(
+        self, rest: str, depth: int, locals_map: dict[str, Any] | None
+    ) -> tuple[str, list[str]]:
+        tokens = parse_args(rest)
+        if len(tokens) < 2:
+            return "[CmdParser] Usage: #forall {list_or_dict_expr} {commands}", []
+        try:
+            collection = self.expr.eval_value(tokens[0], locals_map=locals_map)
+        except ExprError as exc:
+            return f"[CmdParser] #forall error: {exc}", []
+
+        if isinstance(collection, dict):
+            items = list(collection.keys())
+        elif isinstance(collection, (list, tuple, str)):
+            items = list(collection)
+        else:
+            return "[CmdParser] #forall target must be a list, dict, or string.", []
+
+        if len(items) > MAX_LOOP_ITERS:
+            return f"[CmdParser] #forall exceeds max iterations ({MAX_LOOP_ITERS}).", []
+
+        body_segments = split_commands(tokens[1])
+        if not body_segments:
+            return "", []
+
+        base_locals = dict(locals_map) if locals_map else {}
+        feedback_list: list[str] = []
+        server_cmds: list[str] = []
+
+        for item in items:
+            base_locals["%i"] = item
+            fb, cmds = self._run_block(body_segments, depth + 1, base_locals)
+            feedback_list.extend(fb)
+            server_cmds.extend(cmds)
+
+        return "\n".join(feedback_list), server_cmds
+
+    def _handle_while(
+        self, rest: str, depth: int, locals_map: dict[str, Any] | None
+    ) -> tuple[str, list[str]]:
+        tokens = parse_args(rest)
+        if len(tokens) < 2:
+            return "[CmdParser] Usage: #while {condition} {commands}", []
+        cond_expr = tokens[0]
+        body_segments = split_commands(tokens[1])
+        if not body_segments:
+            return "", []
+
+        feedback_list: list[str] = []
+        server_cmds: list[str] = []
+        iters = 0
+
+        while True:
+            try:
+                keep_going = self.expr.eval_bool(cond_expr, locals_map=locals_map)
+            except ExprError as exc:
+                return f"[CmdParser] #while error: {exc}", []
+            if not keep_going:
+                break
+            iters += 1
+            if iters > MAX_LOOP_ITERS:
+                feedback_list.append(
+                    f"[CmdParser] #while stopped at max iterations ({MAX_LOOP_ITERS})."
+                )
+                break
+            fb, cmds = self._run_block(body_segments, depth + 1, locals_map)
+            feedback_list.extend(fb)
+            server_cmds.extend(cmds)
+
         return "\n".join(feedback_list), server_cmds
