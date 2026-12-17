@@ -69,7 +69,12 @@ class CmdParser:
         replacement = format_typed_value(locals_map["%i"])
         return _LOOP_VAR_RE.sub(lambda _m: replacement, text)
 
-    def parse(self, raw: str, local_echo: bool = True) -> tuple[bool, str, list[str]]:
+    def parse(
+        self,
+        raw: str,
+        local_echo: bool = True,
+        interactive: bool = True,
+    ) -> tuple[bool, str, list[str]]:
         """Return (record_history, local_feedback, server_commands)."""
         if not local_echo and not raw.lstrip().startswith("#"):
             return False, "", [raw]
@@ -78,10 +83,11 @@ class CmdParser:
         if not segments:
             return local_echo, "", [""]
 
+        start_depth = 0 if interactive else 1
         feedback_list: list[str] = []
         server_cmds: list[str] = []
         for seg in segments:
-            fb, cmds = self._parse_single(seg, depth=0, locals_map=None)
+            fb, cmds = self._parse_single(seg, depth=start_depth, locals_map=None)
             if fb:
                 feedback_list.append(fb)
             server_cmds.extend(cmds)
@@ -112,6 +118,7 @@ class CmdParser:
         if depth > 10:
             return "[CmdParser] Max alias recursion depth reached.", []
 
+        interactive = depth == 0
         stripped = raw.strip()
         lower = stripped.lower()
 
@@ -120,6 +127,11 @@ class CmdParser:
             if self.variables is not None:
                 stripped = self.variables.expand(stripped)
             lower = stripped.lower()
+
+        if lower == "#echo" or lower.startswith("#echo "):
+            rest = stripped[5:].strip()
+            tokens = parse_args(rest)
+            return (tokens[0] if len(tokens) == 1 else rest), []
 
         if lower == "#if" or lower.startswith("#if "):
             return self._handle_if(stripped[3:].strip(), depth, locals_map)
@@ -134,7 +146,9 @@ class CmdParser:
             return self._handle_while(stripped[6:].strip(), depth, locals_map)
 
         if lower.startswith("#math ") and self.variables is not None:
-            return self._handle_math(stripped[6:].strip(), locals_map)
+            return self._handle_math(
+                stripped[6:].strip(), locals_map, interactive=interactive
+            )
 
         if self.disconnect_handler is not None and (
             lower == "#dis" or lower.startswith("#dis ")
@@ -164,21 +178,29 @@ class CmdParser:
             return feedback, []
 
         if self.classes is not None:
-            handled, feedback = self.classes.handle_command(stripped)
+            handled, feedback = self.classes.handle_command(
+                stripped, interactive=interactive
+            )
             if handled:
                 return feedback, []
 
         if self.variables is not None:
-            handled, feedback = self.variables.handle_command(stripped)
+            handled, feedback = self.variables.handle_command(
+                stripped, interactive=interactive
+            )
             if handled:
                 return feedback, []
 
         if self.triggers is not None:
-            handled, feedback = self.triggers.handle_command(stripped)
+            handled, feedback = self.triggers.handle_command(
+                stripped, interactive=interactive
+            )
             if handled:
                 return feedback, []
 
-        handled, feedback = self.aliases.handle_command(stripped)
+        handled, feedback = self.aliases.handle_command(
+            stripped, interactive=interactive
+        )
         if handled:
             return feedback, []
 
@@ -190,8 +212,13 @@ class CmdParser:
             expanded_segments, depth + 1, locals_map
         )
         return "\n".join(feedback_list), server_cmds
+
     def _handle_math(
-        self, rest: str, locals_map: dict[str, Any] | None
+        self,
+        rest: str,
+        locals_map: dict[str, Any] | None,
+        *,
+        interactive: bool = True,
     ) -> tuple[str, list[str]]:
         assert self.variables is not None
         tokens = parse_args(rest)
@@ -207,8 +234,10 @@ class CmdParser:
         existing = self.variables.resolve(name)
         group = existing.group if existing is not None else "always"
         var = self.variables.set_var(name, result, group=group)
-        return f"[Variables] @{var.name} = {format_typed_value(var.value)}", []
-
+        if not interactive:
+            return "", []
+        group_tag = f"[{var.group}] " if var.group != "always" else ""
+        return f"{group_tag}@{var.name} = {format_typed_value(var.value)}", []
     def _handle_if(
         self, rest: str, depth: int, locals_map: dict[str, Any] | None
     ) -> tuple[str, list[str]]:

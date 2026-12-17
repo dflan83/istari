@@ -266,7 +266,7 @@ class TriggerManager:
             return False
         return True
 
-    def handle_command(self, line: str) -> tuple[bool, str]:
+    def handle_command(self, line: str, *, interactive: bool = True) -> tuple[bool, str]:
         stripped = line.strip()
         lower = stripped.lower()
 
@@ -305,6 +305,8 @@ class TriggerManager:
                     return True, err_or_group
                 opts = _parse_options(tokens[3]) if len(tokens) >= 4 else set()
                 trig = self.add(pattern, body, group=err_or_group, options=opts, oneshot=False)
+                if not interactive:
+                    return True, ""
                 return (
                     True,
                     f"[Triggers] Added [{trig.group}]: {{{trig.pattern}}} -> {{{trig.body}}}",
@@ -315,6 +317,8 @@ class TriggerManager:
             if len(tokens) < 2:
                 return True, "[Triggers] Usage: #temp {pattern} {command}"
             trig = self.add(tokens[0], tokens[1], group="always", oneshot=True)
+            if not interactive:
+                return True, ""
             return (
                 True,
                 f"[Triggers] Added [temp]: {{{trig.pattern}}} -> {{{trig.body}}}",
@@ -325,10 +329,11 @@ class TriggerManager:
                 tokens = parse_args(stripped[len(prefix) :].strip())
                 target = tokens[0] if tokens else stripped[len(prefix) :].strip()
                 if self.remove(target):
-                    return True, f"[Triggers] Removed: {target}"
+                    return True, (f"[Triggers] Removed: {target}" if interactive else "")
                 return True, f"[Triggers] '{target}' is not defined."
 
         return False, ""
+
 
     def process_text(self, plain_text: str) -> list[str]:
         """Match complete lines (plus partial prompts for `prompt` triggers)."""

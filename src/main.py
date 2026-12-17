@@ -116,6 +116,8 @@ class MudOutputEdit(QTextEdit):
                 lambda _checked=False, c=cmd, p=prompt: self.linkCommand.emit(c, p)
             )
         menu.exec(global_pos)
+
+
 class TitleBar(QWidget):
     def __init__(self, parent: QMainWindow):
         super().__init__(parent)
@@ -136,8 +138,6 @@ class TitleBar(QWidget):
             event.accept()
             return
         super().mouseDoubleClickEvent(event)
-
-
 class OptionsDialog(QDialog):
     def __init__(
         self,
@@ -220,6 +220,8 @@ def resolve_mud_profile(profile: str) -> tuple[bool, str, dict]:
         "name_prompt": name_prompt,
         "password_prompt": password_prompt,
     }
+
+
 class MudClient(QMainWindow):
     commandEntered = Signal(str)
 
@@ -277,7 +279,6 @@ class MudClient(QMainWindow):
         self._login_char = ""
         self._login_password = ""
         self._login_stage = "idle"
-
     def initUI(self):
         self.setWindowTitle(f"Istari - {self.host}:{self.port}")
         self.setGeometry(100, 100, 760, 520)
@@ -573,6 +574,7 @@ class MudClient(QMainWindow):
 
         self.mud_thread = thread
         thread.start()
+
     def _on_thread_disconnected(self):
         self._login_stage = "idle"
         self.setLocalEcho(True)
@@ -642,7 +644,6 @@ class MudClient(QMainWindow):
             else QLineEdit.EchoMode.Password
         )
         self.commandLineEdit.setEchoMode(mode)
-
     def sendCommand(self):
         self._login_stage = "idle"
         raw = self.commandLineEdit.text()
@@ -655,14 +656,10 @@ class MudClient(QMainWindow):
         if record:
             self.commandLineEdit.record(raw)
         if feedback:
-            self._appendPlain(f"\n{feedback}\n")
-        head = raw.strip().split(None, 1)[0].lower() if raw.strip() else ""
-        is_alias = head in self.aliases._aliases
-        expanded = self._local_echo and is_alias and to_send != [raw.strip()]
+            self._echoLine(feedback, self.theme.echo)
         for cmd in to_send:
-            if expanded and cmd:
-                self._echoLine(f"[alias] {cmd}", self.theme.text_muted)
             self.commandEntered.emit(cmd)
+
 
     def appendOutput(self, text: str, links: list | None = None):
         cursor = self.textEdit.textCursor()
@@ -703,15 +700,13 @@ class MudClient(QMainWindow):
             self._process_auto_login(plain_text)
             self.autoMapPanel.handle_output_line(plain_text)
             for fired in self.triggers.process_text(plain_text):
-                self._echoLine(f"[trigger] {fired}", self.theme.accent)
-                _, feedback, to_send = self.cmd_parser.parse(fired, True)
+                _, feedback, to_send = self.cmd_parser.parse(
+                    fired, True, interactive=False
+                )
                 if feedback:
-                    self._appendPlain(f"\n{feedback}\n")
-                fired_head = fired.strip().split(None, 1)[0].lower() if fired.strip() else ""
-                is_alias = fired_head in self.aliases._aliases
+                    self._echoLine(feedback, self.theme.echo)
+
                 for cmd in to_send:
-                    if is_alias and cmd != fired.strip():
-                        self._echoLine(f"[alias] {cmd}", self.theme.text_muted)
                     self.commandEntered.emit(cmd)
 
     def _on_mxp_link_clicked(self, cmd: str, prompt_only: bool):
@@ -723,10 +718,10 @@ class MudClient(QMainWindow):
         if record:
             self.commandLineEdit.record(cmd)
         if feedback:
-            self._appendPlain(f"\n{feedback}\n")
+            self._echoLine(feedback, self.theme.echo)
         for out_cmd in to_send:
             if self._local_echo and out_cmd:
-                self._echoLine(f"[mxp] {out_cmd}", self.theme.text_muted)
+                self._echoLine(out_cmd, self.theme.text_muted)
             self.commandEntered.emit(out_cmd)
 
     def _process_auto_login(self, plain_text: str):
@@ -753,6 +748,8 @@ class MudClient(QMainWindow):
     def _echoLine(self, text: str, color_hex: str):
         cursor = self.textEdit.textCursor()
         cursor.movePosition(QTextCursor.MoveOperation.End)
+        if cursor.position() > 0 and cursor.columnNumber() > 0:
+            cursor.insertText("\n")
         fmt = self.ansi.current_format()
         fmt.setForeground(QColor(color_hex))
         cursor.insertText(f"{text}\n", fmt)

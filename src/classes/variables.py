@@ -300,8 +300,14 @@ class VariableManager:
             out = _SYS_REF_RE.sub(_replace_sys, out)
 
         return out
+    
+    @staticmethod
+    def _format_var_line(var: Variable, *, show_type: bool = False) -> str:
+        group_tag = f"[{var.group}] " if var.group != "always" else ""
+        type_tag = f" ({type(var.value).__name__})" if show_type else ""
+        return f"{group_tag}@{var.name}{type_tag} = {format_typed_value(var.value)}"
 
-    def handle_command(self, line: str) -> tuple[bool, str]:
+    def handle_command(self, line: str, *, interactive: bool = True) -> tuple[bool, str]:
         stripped = line.strip()
         lower = stripped.lower()
 
@@ -311,10 +317,7 @@ class VariableManager:
             rows: list[str] = []
             for (grp, _name), var in sorted(self._vars.items()):
                 status = "" if self._is_group_enabled(grp) else " (disabled)"
-                type_name = type(var.value).__name__
-                rows.append(
-                    f"  [{grp}] @{var.name} ({type_name}) = {format_typed_value(var.value)}{status}"
-                )
+                rows.append(f"  {self._format_var_line(var, show_type=True)}{status}")
             return True, "[Variables]\n" + "\n".join(rows)
 
         if lower.startswith("#var "):
@@ -326,22 +329,15 @@ class VariableManager:
                 var = self.resolve(name)
                 if var is None:
                     return True, f"[Variables] @{name} is not defined."
-                type_name = type(var.value).__name__
-                return (
-                    True,
-                    f"[Variables] [{var.group}] @{var.name} ({type_name}) = {format_typed_value(var.value)}",
-                )
+                return True, self._format_var_line(var)
+
             value = parse_typed_value(tokens[1])
             group = tokens[2] if len(tokens) >= 3 else "always"
             ok, err_or_group = validate_class_path(group)
             if not ok:
                 return True, err_or_group
             var = self.set_var(name, value, group=err_or_group)
-            type_name = type(var.value).__name__
-            return (
-                True,
-                f"[Variables] Set [{var.group}] @{var.name} ({type_name}) = {format_typed_value(var.value)}",
-            )
+            return True, (self._format_var_line(var) if interactive else "")
 
         if lower.startswith("#unvar "):
             tokens = parse_args(stripped[7:].strip())
@@ -350,7 +346,7 @@ class VariableManager:
             name = tokens[0].lstrip("@").strip()
             group = tokens[1] if len(tokens) >= 2 else None
             if self.remove_var(name, group=group):
-                return True, f"[Variables] Removed @{name}."
+                return True, (f"Removed @{name}." if interactive else "")
             return True, f"[Variables] @{name} is not defined."
 
         if lower.startswith("#add "):
@@ -370,7 +366,7 @@ class VariableManager:
             if isinstance(new_val, float) and new_val.is_integer():
                 new_val = int(new_val)
             var = self.set_var(name, new_val, group=group)
-            return True, f"[Variables] @{var.name} = {format_typed_value(var.value)}"
+            return True, (self._format_var_line(var) if interactive else "")
 
         if lower.startswith("#math "):
             tokens = parse_args(stripped[6:].strip())
@@ -385,7 +381,7 @@ class VariableManager:
             existing = self.resolve(name)
             group = existing.group if existing is not None else "always"
             var = self.set_var(name, result, group=group)
-            return True, f"[Variables] @{var.name} = {format_typed_value(var.value)}"
+            return True, (self._format_var_line(var) if interactive else "")
 
         if lower.startswith("#additem "):
             tokens = parse_args(stripped[9:].strip())
@@ -404,7 +400,7 @@ class VariableManager:
                 return True, f"[Variables] @{name} is not a list."
             lst.append(item)
             var = self.set_var(name, lst, group=group)
-            return True, f"[Variables] @{var.name} = {format_typed_value(var.value)}"
+            return True, (self._format_var_line(var) if interactive else "")
 
         if lower.startswith("#delitem "):
             tokens = parse_args(stripped[9:].strip())
@@ -423,6 +419,8 @@ class VariableManager:
             else:
                 return True, f"[Variables] Item not found in @{name}."
             var = self.set_var(name, lst, group=existing.group)
-            return True, f"[Variables] @{var.name} = {format_typed_value(var.value)}"
+            return True, (self._format_var_line(var) if interactive else "")
 
         return False, ""
+
+
