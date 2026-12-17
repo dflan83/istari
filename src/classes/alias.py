@@ -231,7 +231,7 @@ class AliasManager:
             return False
         return True
 
-    def handle_command(self, line: str) -> tuple[bool, str]:
+    def handle_command(self, line: str, *, interactive: bool = True) -> tuple[bool, str]:
         stripped = line.strip()
         lower = stripped.lower()
 
@@ -271,9 +271,11 @@ class AliasManager:
             group = tokens[2] if len(tokens) >= 3 else "always"
             ok, err_or_group = validate_class_path(group)
             if not ok:
-                return True, err_or_group            
+                return True, err_or_group
             oneshot = _parse_oneshot(tokens[3]) if len(tokens) >= 4 else False
             alias = self.add(name, body, group=err_or_group, oneshot=oneshot)
+            if not interactive:
+                return True, ""
             oneshot_tag = " [oneshot]" if alias.oneshot else ""
             return (
                 True,
@@ -285,10 +287,11 @@ class AliasManager:
             tokens = parse_args(rest)
             target = tokens[0] if tokens else rest
             if self.remove(target):
-                return True, f"[Aliases] Removed: {target}"
+                return True, (f"[Aliases] Removed: {target}" if interactive else "")
             return True, f"[Aliases] '{target}' is not defined."
 
         return False, ""
+
 
     def expand_once(self, line: str) -> tuple[bool, list[str]]:
         """If `line` invokes an active alias, expand one level and split on top-level `;`."""

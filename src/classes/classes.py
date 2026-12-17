@@ -208,8 +208,7 @@ class ClassManager:
             extra = f" {{{entry.startup}}}" if entry.startup else ""
             lines.append(f"#class {{{entry.path}}} {state_bit}{extra}")
         self.state_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
-
-    def handle_command(self, line: str) -> tuple[bool, str]:
+    def handle_command(self, line: str, *, interactive: bool = True) -> tuple[bool, str]:
         stripped = line.strip()
         lower = stripped.lower()
 
@@ -238,7 +237,6 @@ class ClassManager:
                 own = "on" if entry.enabled else "off"
                 return True, f"[Class] {target}: {own}"
 
-
             enabled = self._classes[target].enabled if target in self._classes else True
             startup: str | None = None
             for opt in tokens[1:]:
@@ -249,16 +247,16 @@ class ClassManager:
                     enabled = False
                 elif low in ("enable", "disable", "remove"):
                     startup = low
-            _, msg = self.set_enabled(target, enabled, create=True, startup=startup)
-            return True, msg
+            ok, msg = self.set_enabled(target, enabled, create=True, startup=startup)
+            return True, (msg if (interactive or not ok) else "")
 
         if lower.startswith("#t+ ") or lower.startswith("#t- "):
             enabled = lower.startswith("#t+")
             tokens = parse_args(stripped[4:].strip())
             if not tokens:
                 return True, "[Class] Usage: #t+ {class}  or  #t- {class}"
-            _, msg = self.set_enabled(tokens[0], enabled, create=False)
-            return True, msg
+            ok, msg = self.set_enabled(tokens[0], enabled, create=False)
+            return True, (msg if (interactive or not ok) else "")
 
         if lower.startswith("#unclass ") or lower.startswith("#delclass "):
             is_del = lower.startswith("#delclass ")
@@ -283,7 +281,7 @@ class ClassManager:
             hooks = self._on_delclass if is_del else self._on_unclass
             affected = sum(hook(target) for hook in hooks)
             label = "Deleted" if is_del else "Removed"
-            return True, f"[Class] {label}: {target} ({affected} item(s) affected)"
+            return True, (f"[Class] {label}: {target} ({affected} item(s) affected)" if interactive else "")
 
         return False, ""
 
