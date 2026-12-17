@@ -75,6 +75,7 @@ class TelnetParser:
 
 class MudThread(QThread):
     newMessage = Signal(str)
+    newRichMessage = Signal(str, list)
     echoChanged = Signal(bool)
     roomUpdated = Signal(str, list)
     disconnected = Signal()
@@ -139,7 +140,7 @@ class MudThread(QThread):
                     cleaned = parser.feed(data)
                     if cleaned:
                         text = cleaned.decode("latin-1").replace("\r\n", "\n")
-                        plain, events = mxp.feed(text)
+                        plain, events, links = mxp.feed_with_links(text)
                         saw_short_in_chunk = False
                         for ev in events:
                             if ev.kind == "room_short":
@@ -157,6 +158,8 @@ class MudThread(QThread):
                             pending_room = None
                         if plain:
                             self.newMessage.emit(plain)
+                            self.newRichMessage.emit(plain, links)
+
 
         except OSError as exc:
             if self._running:

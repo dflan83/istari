@@ -1,14 +1,23 @@
 from pathlib import Path
 import sys
 import configparser
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QActionGroup, QColor, QFont, QIntValidator, QTextCursor
+import json
+from PySide6.QtCore import Qt, QUrl, Signal
+from PySide6.QtGui import (
+    QActionGroup,
+    QColor,
+    QDesktopServices,
+    QFont,
+    QIntValidator,
+    QTextCharFormat,
+    QTextCursor,
+)
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
-    QInputDialog,
     QDialogButtonBox,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QMainWindow,
@@ -38,6 +47,75 @@ from src.classes.trigger import TriggerManager
 from src.classes.variables import VariableManager
 
 
+class MudOutputEdit(QTextEdit):
+    linkCommand = Signal(str, bool)  # (command, prompt_only)
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.links_enabled = False
+        self.setMouseTracking(True)
+
+    def mouseMoveEvent(self, event):
+        if self.links_enabled:
+            raw_href = self.anchorAt(event.position().toPoint())
+            if raw_href:
+                self.viewport().setCursor(Qt.CursorShape.PointingHandCursor)
+                try:
+                    data = json.loads(raw_href)
+                    hint = data.get("hint") or data.get("href", "")
+                    if hint:
+                        self.setToolTip(hint)
+                except (ValueError, TypeError):
+                    pass
+                super().mouseMoveEvent(event)
+                return
+            self.viewport().setCursor(Qt.CursorShape.IBeamCursor)
+            if self.toolTip():
+                self.setToolTip("")
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if (
+            self.links_enabled
+            and event.button() == Qt.MouseButton.LeftButton
+            and not self.textCursor().hasSelection()
+        ):
+            raw_href = self.anchorAt(event.position().toPoint())
+            if raw_href:
+                self._activate_link(raw_href, event.globalPosition().toPoint())
+                event.accept()
+                return
+        super().mouseReleaseEvent(event)
+
+    def _activate_link(self, raw_href: str, global_pos):
+        try:
+            data = json.loads(raw_href)
+        except (ValueError, TypeError):
+            self.linkCommand.emit(raw_href, False)
+            return
+
+        href = str(data.get("href", "")).strip()
+        if not href:
+            return
+        if data.get("is_url"):
+            QDesktopServices.openUrl(QUrl(href))
+            return
+
+        prompt = bool(data.get("prompt", False))
+        choices = [c.strip() for c in href.split("|") if c.strip()]
+        if len(choices) <= 1:
+            self.linkCommand.emit(choices[0] if choices else href, prompt)
+            return
+
+        hints = [h.strip() for h in str(data.get("hint", "")).split("|")]
+        menu = QMenu(self)
+        for idx, cmd in enumerate(choices):
+            label = hints[idx] if idx < len(hints) and hints[idx] else cmd
+            act = menu.addAction(label)
+            act.triggered.connect(
+                lambda _checked=False, c=cmd, p=prompt: self.linkCommand.emit(c, p)
+            )
+        menu.exec(global_pos)
 class TitleBar(QWidget):
     def __init__(self, parent: QMainWindow):
         super().__init__(parent)
@@ -65,6 +143,7 @@ class OptionsDialog(QDialog):
         self,
         clear_on_send: bool,
         buffer_lines: int,
+        mxp_links_enabled: bool = False,
         parent: QWidget | None = None,
     ):
         super().__init__(parent)
@@ -73,6 +152,10 @@ class OptionsDialog(QDialog):
         self.clearOnSendRadio = QRadioButton("Clear command line on send", self)
         self.clearOnSendRadio.setAutoExclusive(False)
         self.clearOnSendRadio.setChecked(clear_on_send)
+
+        self.mxpLinksRadio = QRadioButton("Enable clickable MXP links", self)
+        self.mxpLinksRadio.setAutoExclusive(False)
+        self.mxpLinksRadio.setChecked(mxp_links_enabled)
 
         bufferRow = QHBoxLayout()
         bufferLabel = QLabel("# of lines to keep in buffer:", self)
@@ -91,11 +174,15 @@ class OptionsDialog(QDialog):
 
         layout = QVBoxLayout(self)
         layout.addWidget(self.clearOnSendRadio)
+        layout.addWidget(self.mxpLinksRadio)
         layout.addLayout(bufferRow)
         layout.addWidget(buttons)
 
     def clear_on_send(self) -> bool:
         return self.clearOnSendRadio.isChecked()
+
+    def mxp_links_enabled(self) -> bool:
+        return self.mxpLinksRadio.isChecked()
 
     def buffer_lines(self) -> int:
         text = self.bufferLinesEdit.text().strip()
@@ -133,7 +220,6 @@ def resolve_mud_profile(profile: str) -> tuple[bool, str, dict]:
         "name_prompt": name_prompt,
         "password_prompt": password_prompt,
     }
-
 class MudClient(QMainWindow):
     commandEntered = Signal(str)
 
@@ -154,6 +240,7 @@ class MudClient(QMainWindow):
         self.setWindowFlag(Qt.WindowType.FramelessWindowHint)
         self.host = host
         self.port = port
+        self.mxp_links_enabled = False
         self.theme = theme
         self.profile_name = profile_name
         self.mud_thread: MudThread | None = None
@@ -277,11 +364,12 @@ class MudClient(QMainWindow):
         mono.setStyleHint(QFont.StyleHint.TypeWriter)
         mono.setPointSize(10)
 
-        self.textEdit = QTextEdit(self)
+        self.textEdit = MudOutputEdit(self)
         self.textEdit.setObjectName("mudOutput")
         self.textEdit.setReadOnly(True)
         self.textEdit.setFont(mono)
         self.textEdit.document().setMaximumBlockCount(self.buffer_lines)
+        self.textEdit.linkCommand.connect(self._on_mxp_link_clicked)
 
         self.commandLineEdit = HistoryLineEdit(self, max_history=100)
         self.commandLineEdit.setObjectName("commandInput")
@@ -326,7 +414,6 @@ class MudClient(QMainWindow):
         self.setCentralWidget(container)
         self.setStyleSheet(self.theme.stylesheet())
         self._update_window_title()
-
     def _system_variables(self) -> dict[str, object]:
         zone_name = ""
         if (
@@ -478,7 +565,7 @@ class MudClient(QMainWindow):
         self._update_window_title()
 
         thread = MudThread(host, port)
-        thread.newMessage.connect(self.appendOutput)
+        thread.newRichMessage.connect(self.appendOutput)
         thread.echoChanged.connect(self.setLocalEcho)
         thread.roomUpdated.connect(self._on_room_updated)
         thread.disconnected.connect(self._on_thread_disconnected)
@@ -486,7 +573,6 @@ class MudClient(QMainWindow):
 
         self.mud_thread = thread
         thread.start()
-
     def _on_thread_disconnected(self):
         self._login_stage = "idle"
         self.setLocalEcho(True)
@@ -515,9 +601,13 @@ class MudClient(QMainWindow):
         self.autoMapPanel.apply_theme(theme)
 
     def openOptions(self):
-        dialog = OptionsDialog(self.clear_on_send, self.buffer_lines, self)
+        dialog = OptionsDialog(
+            self.clear_on_send, self.buffer_lines, self.mxp_links_enabled, self
+        )
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self.clear_on_send = dialog.clear_on_send()
+            self.mxp_links_enabled = dialog.mxp_links_enabled()
+            self.textEdit.links_enabled = self.mxp_links_enabled
             self.buffer_lines = dialog.buffer_lines()
             self.textEdit.document().setMaximumBlockCount(self.buffer_lines)
 
@@ -574,14 +664,37 @@ class MudClient(QMainWindow):
                 self._echoLine(f"[alias] {cmd}", self.theme.text_muted)
             self.commandEntered.emit(cmd)
 
-
-    def appendOutput(self, text: str):
+    def appendOutput(self, text: str, links: list | None = None):
         cursor = self.textEdit.textCursor()
         cursor.movePosition(QTextCursor.MoveOperation.End)
+        base_pos = cursor.position()
         plain_parts: list[str] = []
         for chunk, fmt in self.ansi.parse(text):
             cursor.insertText(chunk, fmt)
             plain_parts.append(chunk)
+
+        if self.mxp_links_enabled and links:
+            for lk in links:
+                link_fmt = QTextCharFormat()
+                link_fmt.setAnchor(True)
+                link_fmt.setAnchorHref(
+                    json.dumps(
+                        {
+                            "href": lk.href,
+                            "hint": lk.hint,
+                            "prompt": lk.prompt,
+                            "is_url": lk.is_url,
+                        }
+                    )
+                )
+                link_fmt.setFontUnderline(True)
+                span_cursor = QTextCursor(self.textEdit.document())
+                span_cursor.setPosition(base_pos + lk.start)
+                span_cursor.setPosition(
+                    base_pos + lk.end, QTextCursor.MoveMode.KeepAnchor
+                )
+                span_cursor.mergeCharFormat(link_fmt)
+
         self.textEdit.setTextCursor(cursor)
         self.textEdit.ensureCursorVisible()
 
@@ -601,6 +714,20 @@ class MudClient(QMainWindow):
                         self._echoLine(f"[alias] {cmd}", self.theme.text_muted)
                     self.commandEntered.emit(cmd)
 
+    def _on_mxp_link_clicked(self, cmd: str, prompt_only: bool):
+        if prompt_only:
+            self.commandLineEdit.setText(cmd)
+            self.commandLineEdit.setFocus()
+            return
+        record, feedback, to_send = self.cmd_parser.parse(cmd, self._local_echo)
+        if record:
+            self.commandLineEdit.record(cmd)
+        if feedback:
+            self._appendPlain(f"\n{feedback}\n")
+        for out_cmd in to_send:
+            if self._local_echo and out_cmd:
+                self._echoLine(f"[mxp] {out_cmd}", self.theme.text_muted)
+            self.commandEntered.emit(out_cmd)
 
     def _process_auto_login(self, plain_text: str):
         if self._login_stage == "idle":
@@ -652,4 +779,3 @@ if __name__ == "__main__":
         sys.exit(1)
 
     sys.exit(app.exec())
-

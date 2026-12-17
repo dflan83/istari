@@ -29,6 +29,20 @@ _SAFE_UNARYOPS: dict[type[ast.unaryop], Callable[[Any], Any]] = {
 }
 
 
+def get_raw(self, name: str) -> Any:
+    """Return raw Python value for @var or %sysvar (raises KeyError if undefined)."""
+    if name.startswith("%"):
+        key = name[1:].lower()
+        sys_vars = {k.lower(): v for k, v in self.sys_vars_provider().items()}
+        if key in sys_vars:
+            return sys_vars[key]
+        raise KeyError(name)
+    var = self.resolve(name.lstrip("@"))
+    if var is None:
+        raise KeyError(f"@{name}")
+    return var.value
+
+
 def parse_typed_value(raw: str) -> Any:
     """Parse a raw string into int, float, bool, list, dict, or fallback str."""
     text = raw.strip()
