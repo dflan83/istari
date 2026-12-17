@@ -1,55 +1,6 @@
 # Istari MUD Client
 
-A modern, CMUD-inspired MUD client built in Python with **PySide6**, featuring a custom dark-slate terminal UI, ANSI/MXP support, a SQLite-backed automapper with Dijkstra pathfinding, and a hierarchical scripting engine.
-
----
-
-## Features
-
-### Terminal & Connection Management
-* **Custom Frameless UI**: Built-in themes (`Dark Slate` and more), configurable scrollback buffer, command history (`Up`/`Down`), and Telnet password masking (`IAC WILL ECHO`).
-* **Profile & Raw Connections**:
-  * `#con {mud_name}` — Loads `muds/<mud_name>/mud.cfg`, scopes scripts and map paths to that MUD profile, and connects.
-  * `#con {host} {port}` — Connects directly to any host and port.
-  * `#con` — Reconnects to the last active session.
-  * `#dis` — Cleanly disconnects the active socket thread and restores local echo.
-* **Volatile Auto-Login**: Optional `[login]` section in `mud.cfg` stores only your character name and prompt hooks on disk while prompting for your password into volatile RAM at connect time (never written to disk).
-
-### Automapper & Speedwalk (`AutoMapPanel`)
-* **SQLite Map Storage (`.dbi`)**: Stores zones, rooms, coordinates (`X, Y, Z`), flags (`NoEnter`, `IsStub`), and directional exits (`ZoneTbl`, `ObjectTbl`, `ExitTbl`).
-* **Interactive Map Canvas**:
-  * **Follow & Create Modes**: Automatically tracks MXP room updates (`<z>` tags) or maps new rooms and two-way exits as you explore.
-  * **Room Editing**: Toggle **Room Edit** to inspect/edit room names, zones, coordinates, flags, and exits, or drag-and-drop rooms with optional grid snapping.
-  * **Context Menu**: Right-click any room and select **Set as Location** to sync your current map position.
-* **Shortest-Path Routing**:
-  * `#walk {room_id | room_name}` (or double-click a room) — Instant CMUD-style speedwalk that jumps your map location to the destination, highlights the route, and dispatches all movement commands.
-  * `#safewalk {room_id | room_name}` — MXP-synchronized walk that advances your marker step-by-step as room updates arrive from the server and aborts on movement failure.
-
-### Hierarchical Scripting Engine
-All scripts are organized into CMUD-style nested classes (`/` or `|` separators) persisted per MUD profile under `muds/<profile>/`:
-* **Classes (`classes.istar`)**:
-  * `#class` — List all classes and their active/startup states.
-  * `#class {path} [1|0|enable|disable|remove]` — Create, toggle, or set startup behavior for nested classes.
-  * `#t+ {class}` / `#t- {class}` — Enable or disable a class tree (parent classes gate child classes).
-  * `#unclass {path}` — Remove a class and move its items to `always`.
-  * `#delclass {path}` — Delete a class and all items inside it.
-  * Built-in keyword protection prevents reserved command names (`alias`, `trigger`, `var`, `class`, etc.) from being created as classes.
-* **Aliases (`aliases.istar`)**:
-  * `#alias` / `#alias {name}` — List all aliases or inspect a single alias.
-  * `#alias {name} {commands} [class] [oneshot]` — Define multi-command aliases separated by `;` with `%0`–`%9` argument substitution, nested alias calls, and runtime `#` command execution.
-  * `#unalias {name}` — Remove an alias.
-* **Triggers (`triggers.istar`)**:
-  * `#trigger` (or `#trig` / `#tr`) — List all triggers.
-  * `#trigger {pattern} {commands} [class] [options]` — Match incoming MUD text with CMUD wildcards (`*`, `?`, `%d`, `%n`, `%w`, `%a`, `%s`, `%x`, `~` escape) or regex (`regex`, `case`, `verbatim`, `prompt`, `notrig`, `disable`), capturing `%0`–`%9`.
-  * `#temp {pattern} {commands}` — Create a one-shot temporary trigger.
-  * `#untrigger {pattern}` — Remove a trigger.
-* **Typed Variables (`variables.istar`)**:
-  * `#var` / `#var {name}` — List all variables or inspect the active value.
-  * `#var {name} {value} [class]` — Store native `int`, `float`, `bool`, `list`, `dict`, or `str` values with deeper-class override precedence.
-  * `#unvar {name} [class]` — Delete a variable.
-  * `#add {name} {number}` & `#math {name} {expression}` — Numeric increments and safe AST math evaluation.
-  * `#additem {list_var} {item}` & `#delitem {list_var} {item}` — List manipulation.
-  * **Inline Expansion**: Reference `@var`, `@list[index]`, `@dict[key]`, and read-only system variables (`%room`, `%roomzone`, `%roomid`, `%host`, `%port`, `%profile`) in commands, aliases, and triggers.
+A modern, Python-based MUD client inspired by CMUD, featuring a fast scripting engine, SQLite-backed automapper, MXP support, and customizable themes.
 
 ---
 
@@ -58,61 +9,112 @@ All scripts are organized into CMUD-style nested classes (`/` or `|` separators)
 ```text
 istari/
 ├── src/
-│   ├── main.py                  # Main window, terminal UI, connection & profile lifecycle
+│   ├── main.py              # Application entry point, main window, terminal, status & paperdoll HUD
 │   └── classes/
-│       ├── alias.py             # AliasManager, brace-aware `;` splitter, aliases.istar
-│       ├── ansi.py              # ANSI escape sequence parser & theme color mapping
-│       ├── automap.py           # AutoMapPanel, MapCanvas, RoomEditPane, walk/safewalk
-│       ├── classes.py           # ClassManager, nested class trees, reserved name validation
-│       ├── cleanup.py           # Automatic empty class folder pruning
-│       ├── cmdparser.py         # Command dispatcher, `;` batching, variable/alias expansion
-│       ├── history.py           # Command input widget with history navigation
-│       ├── mapdb.py             # SQLite .dbi map schema & queries
-│       ├── mxp.py               # MXP tag & room/exit parser
-│       ├── pathfinding.py       # Dijkstra shortest-path router
-│       ├── telnet.py            # Background socket thread & Telnet negotiation
-│       ├── theme.py             # UI color themes
-│       ├── trigger.py           # TriggerManager, wildcard/regex compiler, triggers.istar
-│       └── variables.py         # VariableManager, typed JSON persistence, AST math
-└── muds/
-    └── <profile>/
-        ├── mud.cfg              # Host, port, and optional [login] configuration
-        ├── classes.istar        # Persisted class states & startup flags
-        ├── aliases/             # Per-class aliases.istar files
-        ├── triggers/            # Per-class triggers.istar files
-        ├── variables/           # Per-class variables.istar files
-        └── map/                 # SQLite .dbi map files
+│       ├── alias.py         # Alias manager and aliases.istar persistence
+│       ├── ansi.py          # ANSI color parser and raw scrollback buffer handling
+│       ├── automap.py       # AutoMapPanel, MapCanvas graphics rendering, and movement queue
+│       ├── classes.py       # ClassManager, nested class hierarchy, and active class scoping
+│       ├── cleanup.py       # Maintenance utilities and empty class/folder pruning
+│       ├── cmdparser.py     # Command parser, control flow (#if/#loop/#forall/#while), and depth context
+│       ├── expr.py          # Safe cached AST expression evaluator and built-in functions
+│       ├── history.py       # Command input history manager
+│       ├── mapdb.py         # SQLite (.dbi) map schema, room/zone queries, and custom styling
+│       ├── mxp.py           # MXP tag parser, dynamic gauges, and clickable links/submenus
+│       ├── pathfinding.py   # Weighted graph pathfinding and speedwalk engine
+│       ├── telnet.py        # Asynchronous Telnet state machine and socket client
+│       ├── theme.py         # Light/Dark Theme definitions and high-contrast echo styling
+│       ├── trigger.py       # Trigger pattern matching and triggers.istar persistence
+│       └── variables.py     # Typed variable store (@var) and variables.istar persistence
+├── muds/
+│   └── <mud_name>/          # Per-MUD isolated profile directory
+│       ├── mud.cfg          # Connection settings, theme choice, and optional auto-login character
+│       ├── classes.istar    # Persisted class tree and enabled states
+│       ├── aliases.istar    # Class-scoped aliases
+│       ├── triggers.istar   # Class-scoped triggers
+│       ├── variables.istar  # Class-scoped typed variables
+│       ├── timers.istar     # Class-scoped timers (planned)
+│       └── <mud_name>.dbi   # SQLite automapper database
+├── tests/                   # Pytest unit and integration test suites
+└── README.md
 ```
 
 ---
 
-## Getting Started
+## Features
 
-### 1. Install Dependencies
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-pip install PySide6
-```
+### Terminal & Output
+* **Raw ANSI Ring Buffer:** Scrollback backed by `collections.deque` (`ansi.py`) with full export support via `File -> Save Buffer` or `#savebuffer` (`.ans`, `.txt`, and `.html`).
+* **Smart Command Echo & Themes:** Configurable command echo toggle and local `#echo` command that respects password prompts. Includes Light and Dark themes (`theme.py`) with distinct high-contrast `echo` styling.
+* **Expandable Multi-Line Script Box:** Single-line input bar with an expandable multi-line editor (double-click toggle button, `Ctrl+Enter` to run, `Esc` to collapse) that shares `#prioritize` class tinting.
+* **Command History:** Up/down arrow recall (`history.py`) supporting up to 100 recent commands.
+* **MXP Support & Clickable Links:** Parses MXP tags (`mxp.py`) for interactive links and context submenus (e.g., `go <target>`, `look <target>`), with a toggle in Settings to disable link processing when not needed.
+* **Status & Paperdoll Panel:** Lower-right HUD pairing dynamic MXP/variable gauges (such as HP and EP) with a translucent armour durability paperdoll.
 
-### 2. Configure a MUD Profile
-Create `muds/t2t/mud.cfg`:
-```ini
-[connection]
-host = t2tmud.org
-port = 9999
+### Profiles & Connections
+* **Per-MUD Profiles:** Profiles stored under `muds/<mud_name>/mud.cfg` isolating map databases, scripts, and settings.
+* **Connection Commands:** Quick switching via `#con {mud_name}`, `#con {host} {port}`, `#con`, and `#dis` (`telnet.py`) without leaking background socket threads.
+* **Session-Only Auto-Login:** Optional character auto-login configured in `mud.cfg` that prompts for passwords at connect time and holds them strictly in volatile memory.
 
-[login]
-character = YourCharacterName
-name_prompt = What is your name:
-password_prompt = Password:
-```
+### Scripting Engine
+Istari features a CMUD-style command parser (`cmdparser.py`) with quiet nested execution—interactive top-level commands confirm changes, while scripts, triggers, and loops execute silently unless `#echo` is called.
 
-### 3. Run Istari
-```bash
-# Launch disconnected (use #con t2t or #con host port inside the client)
-python3 src/main.py
+* **Classes & Targeting (`classes.py`, `cleanup.py`):**
+  * `#class {name} {open|close|enable|disable}`, `#t+`, `#t-`, `#unclass`, `#delclass` — Group, toggle, and prune nested script classes (`/` or `|` separators).
+  * `#prioritize {class_name}` / `#deprioritize` — Lock newly created script items to a specific class with visual input-bar tinting.
+* **Aliases & Triggers (`alias.py`, `trigger.py`):**
+  * Braced argument matching (`%1`, `%2`, `%-1`, `%0`) and regex/wildcard trigger patterns persisted to `aliases.istar` and `triggers.istar`.
+* **Typed Variables & Collections (`variables.py`):**
+  * `#var {name} {value} [class]` / `#unvar {name}` — Native Python `str`, `int`, `float`, `bool`, `list`, and `dict` values persisted in `variables.istar` with `@var` expansion and indexing (`@list[0]`, `@dict[key]`).
+  * `#add {var} {amount}` / `#math {var} {expr}` — Numeric and expression-based updates.
+  * `#additem {list} {val}` / `#delitem {list} {val}` — List manipulation helpers.
+  * Read-only `%` system variables and built-in utility functions (`%random`, string, list, dict, and math helpers).
+* **Branching & Loops (`expr.py`, `cmdparser.py`):**
+  * `#if {condition} {true_cmds} [{false_cmds}]` — Cached safe AST-evaluated conditional branching.
+  * `#loop {start,end} {cmds}` / `#loop {count} {cmds}` — Indexed iteration.
+  * `#forall {list_or_dict} {cmds}` — Collection iteration.
+  * `#while {condition} {cmds}` — Conditional loops with iteration and recursion safety guards.
 
-# Or connect directly to a profile on startup
-python3 src/main.py t2t
-```
+### Automapper & Navigation
+* **SQLite Map Storage (`mapdb.py`):** Portable `.dbi` per-MUD map databases supporting per-room custom fills, borders, styles, and centered room icons.
+* **Hybrid Exit Rendering (`automap.py`):** Standard two-way lines, unlinked exit stubs, and tinted directional arrows for one-way exits.
+* **Special Exits:** Map custom commands (`enter`, `climb`, `portal`, etc.) to virtual cardinal directions per room for seamless movement and rendering.
+* **Speedwalking (`pathfinding.py`):** Weighted graph pathfinding and fast traversal across mapped zones.
+
+---
+
+## Quick Command Reference
+
+| Command | Description |
+| :--- | :--- |
+| `#con {mud_name}` | Connect using `muds/<mud_name>/mud.cfg` |
+| `#con {host} {port}` | Connect directly to a host and port |
+| `#dis` | Disconnect from the active MUD |
+| `#echo {text}` | Print local feedback to the terminal |
+| `#savebuffer {file}` | Export scrollback buffer (`.ans`, `.txt`, `.html`) |
+| `#class {name} {action}` | Manage script classes (`open`, `close`, `enable`, `disable`) |
+| `#prioritize {class}` | Route new aliases/triggers/vars to `{class}` |
+| `#deprioritize` | Reset new script creation to default scope |
+| `#alias {name} {cmds}` | Create or update an alias |
+| `#trigger {pat} {cmds}` | Create or update a trigger |
+| `#var {name} {val}` | Set a typed variable (`@name`) |
+| `#math {var} {expr}` | Evaluate an expression and store in `@var` |
+| `#if {cond} {cmds}` | Execute commands conditionally |
+| `#loop {range} {cmds}` | Repeat commands over a count or range |
+| `#forall {items} {cmds}` | Iterate over a list or dictionary |
+| `#while {cond} {cmds}` | Loop while a condition evaluates true |
+
+---
+
+## Roadmap
+
+* [x] Core Telnet/ANSI terminal with `.ans` / `.txt` / `.html` scrollback export
+* [x] Per-MUD configuration profiles (`mud.cfg`) and volatile-memory auto-login
+* [x] Class-scoped aliases, triggers, and typed variables (`variables.istar`)
+* [x] Safe AST expression evaluator (`#math`, `#if`, `#loop`, `#forall`, `#while`) and built-in functions
+* [x] Interactive vs. scripted echo depth handling and theme `echo` colors
+* [x] Clickable MXP links and context submenus
+* [ ] Timers (`timers.istar`) managed via `ClassManager`
+* [ ] Alternate room names (`RoomNameTbl`), `ObjectTbl.RoomID`, and CMUD `.dbm` map importer
+* [ ] **Spellbook** — Split-pane viewer/editor for classes, aliases, triggers, timers, and variables
+* [ ] **Atlas** — Lazy-loaded Zone/Room tree browser
