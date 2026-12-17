@@ -656,9 +656,10 @@ class MudClient(QMainWindow):
         if record:
             self.commandLineEdit.record(raw)
         if feedback:
-            self._echoLine(feedback, self.theme.text_muted)
+            self._echoLine(feedback, self.theme.echo)
         for cmd in to_send:
             self.commandEntered.emit(cmd)
+
 
     def appendOutput(self, text: str, links: list | None = None):
         cursor = self.textEdit.textCursor()
@@ -703,7 +704,8 @@ class MudClient(QMainWindow):
                     fired, True, interactive=False
                 )
                 if feedback:
-                    self._echoLine(feedback, self.theme.text_muted)
+                    self._echoLine(feedback, self.theme.echo)
+
                 for cmd in to_send:
                     self.commandEntered.emit(cmd)
 
@@ -716,7 +718,7 @@ class MudClient(QMainWindow):
         if record:
             self.commandLineEdit.record(cmd)
         if feedback:
-            self._echoLine(feedback, self.theme.text_muted)
+            self._echoLine(feedback, self.theme.echo)
         for out_cmd in to_send:
             if self._local_echo and out_cmd:
                 self._echoLine(out_cmd, self.theme.text_muted)

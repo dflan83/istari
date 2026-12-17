@@ -1,6 +1,5 @@
 from dataclasses import dataclass
 
-
 @dataclass(frozen=True)
 class Theme:
     name: str
@@ -11,6 +10,7 @@ class Theme:
     text_primary: str
     text_muted: str
     accent: str
+    echo: str
     quit_hover: str
     ansi_normal: dict[int, str]
     ansi_bright: dict[int, str]
@@ -149,6 +149,7 @@ QToolButton#menuButton::menu-indicator {{
 DARK_SLATE = Theme(
     name="dark_slate",
     base_canvas="#0F141B",
+    echo="#5CE1E6",
     panel_surface="#161D26",
     elevated_surface="#1F2937",
     border="#2B3748",
@@ -181,6 +182,7 @@ DARK_SLATE = Theme(
 MIDNIGHT_CHARCOAL = Theme(
     name="Midnight Charcoal",
     base_canvas="#121214",
+    echo="#5CE1E6",
     panel_surface="#1A1A1E",
     elevated_surface="#25252B",
     border="#34343D",
@@ -198,6 +200,7 @@ CLASSIC_DEFAULT = Theme(
     panel_surface="#1A1A1A",
     elevated_surface="#262626",
     border="#383838",
+    echo="#8BE9FD",
     text_primary="#D4D4D4",
     text_muted="#888888",
     accent="#6699FF",
@@ -230,6 +233,7 @@ FOREST_MOSS = Theme(
     panel_surface="#161F1B",
     elevated_surface="#1F2C26",
     border="#2C3E36",
+    echo="#5CE1E6",
     text_primary="#D6E2DA",
     text_muted="#83998C",
     accent="#6AB08C",
@@ -246,6 +250,7 @@ SOLAR_DUSK = Theme(
     border="#3D3248",
     text_primary="#E4DCEB",
     text_muted="#9B8FA8",
+    echo="#67E8F9",
     accent="#C78BDA",
     quit_hover="#B84A52",
     ansi_normal=DARK_SLATE.ansi_normal,
@@ -258,6 +263,7 @@ PARCHMENT_LIGHT = Theme(
     panel_surface="#EAE2D3",
     elevated_surface="#DFD5C3",
     border="#C4B7A0",
+    echo="#0E7490",
     text_primary="#26231E",
     text_muted="#6B6254",
     accent="#3B6E8C",
