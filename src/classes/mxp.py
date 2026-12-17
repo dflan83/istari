@@ -30,6 +30,24 @@ _EXIT_TYPES: dict[str, str] = {
     "YY": "land",
 }
 
+_ANSI_STRIP_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+
+
+@dataclass
+class MxpLink:
+    start: int
+    end: int
+    href: str
+    hint: str = ""
+    prompt: bool = False
+    is_url: bool = False
+
+
+@dataclass
+class MxpEvent:
+    kind: str  # "color", "send_start", "send_end", "expire", "define", "entity", "gauge", "tag"
+    tag: str
+    attrs: dict[str, str]
 def _extract_positional(attr_str: str) -> list[str]:
     values: list[str] = []
     for m in _POS_TOKEN_RE.finditer(attr_str):
@@ -61,16 +79,64 @@ def _find_tag_end(data: str, start: int) -> int:
     return -1
 
 
-@dataclass
-class MxpEvent:
-    kind: str  # "color", "send_start", "send_end", "expire", "define", "entity", "gauge", "tag"
-    tag: str
-    attrs: dict[str, str]
+def _unescape_preserving_links(
+    raw: str, links: list[MxpLink]
+) -> tuple[str, list[MxpLink]]:
+    if not links:
+        return html.unescape(raw), []
+    plain_parts: list[str] = []
+    vis_map: dict[int, int] = {0: 0}
+    vis_in = 0
+    vis_out = 0
+    link_points = {0, *(lk.start for lk in links), *(lk.end for lk in links)}
 
+    i = 0
+    n = len(raw)
+    buf: list[str] = []
 
+    def _flush_buf():
+        nonlocal vis_out
+        if buf:
+            unescaped = html.unescape("".join(buf))
+            plain_parts.append(unescaped)
+            vis_out += len(unescaped)
+            buf.clear()
+
+    while i < n:
+        if vis_in in link_points:
+            _flush_buf()
+            vis_map[vis_in] = vis_out
+        if raw[i] == "\x1b" and i + 1 < n and raw[i + 1] == "[":
+            m = _ANSI_STRIP_RE.match(raw, i)
+            if m:
+                _flush_buf()
+                plain_parts.append(m.group(0))
+                i = m.end()
+                continue
+        buf.append(raw[i])
+        vis_in += 1
+        i += 1
+
+    _flush_buf()
+    vis_map[vis_in] = vis_out
+
+    adjusted = [
+        MxpLink(
+            start=vis_map[lk.start],
+            end=vis_map[lk.end],
+            href=lk.href,
+            hint=lk.hint,
+            prompt=lk.prompt,
+            is_url=lk.is_url,
+        )
+        for lk in links
+        if vis_map.get(lk.end, 0) > vis_map.get(lk.start, 0)
+    ]
+    return "".join(plain_parts), adjusted
 class MxpParser:
     def __init__(self, send_raw: Callable[[bytes], None]):
         self.send_raw = send_raw
+        self._active_link: dict[str, object] | None = None
         self._buf = ""
         self._mode = 0  # 0=open, 1=secure, 2=locked
         self._default_mode = 0
@@ -84,12 +150,46 @@ class MxpParser:
         self.gauges: dict[str, dict[str, str]] = {}
 
     def feed(self, text: str) -> tuple[str, list[MxpEvent]]:
+        plain, events, _links = self.feed_with_links(text)
+        return plain, events
+
+    def feed_with_links(
+        self, text: str
+    ) -> tuple[str, list[MxpEvent], list[MxpLink]]:
         data = self._buf + text
         self._buf = ""
         out: list[str] = []
+        out_len = 0
         events: list[MxpEvent] = []
+        links: list[MxpLink] = []
         i = 0
         n = len(data)
+
+        def _flush_link():
+            if self._active_link is None:
+                return
+            info = self._active_link
+            self._active_link = None
+            start = int(info["start"])
+            if out_len <= start:
+                return
+            raw_text = _ANSI_STRIP_RE.sub(
+                "", html.unescape("".join(out[int(info["out_idx"]) :]))
+            )
+            href = str(info["href"] or raw_text).replace("&text;", raw_text).strip()
+            hint = str(info["hint"] or "").replace("&text;", raw_text).strip()
+            if not href:
+                return
+            links.append(
+                MxpLink(
+                    start=start,
+                    end=out_len,
+                    href=href,
+                    hint=hint,
+                    prompt=bool(info["prompt"]),
+                    is_url=bool(info["is_url"]),
+                )
+            )
 
         while i < n:
             ch = data[i]
@@ -108,6 +208,7 @@ class MxpParser:
                 continue
 
             if ch == "\n":
+                _flush_link()
                 if self._in_room_short:
                     self._in_room_short = False
                     self.room_short = html.unescape(
@@ -126,9 +227,9 @@ class MxpParser:
                     self._temp_secure = False
                 self._mode = self._default_mode
                 out.append(ch)
+                out_len += 1
                 i += 1
                 continue
-
 
             if ch == "<" and self._mode in (0, 1):
                 close = _find_tag_end(data, i + 1)
@@ -142,6 +243,19 @@ class MxpParser:
                 ev = self._handle_tag(raw_tag)
                 if ev is not None:
                     events.append(ev)
+                    if ev.kind == "send_start":
+                        _flush_link()
+                        is_url = ev.tag == "A"
+                        self._active_link = {
+                            "start": out_len,
+                            "out_idx": len(out),
+                            "href": ev.attrs.get("HREF", ""),
+                            "hint": ev.attrs.get("HINT", ""),
+                            "prompt": "PROMPT" in ev.attrs,
+                            "is_url": is_url,
+                        }
+                    elif ev.kind in ("send_end", "room_short"):
+                        _flush_link()
                 i = close + 1
                 if raw_tag.lower().startswith(("!el ", "!element ")):
                     tail = re.match(r"'\s*(?:att='[^']*'\s*)?>", data[i:])
@@ -150,12 +264,18 @@ class MxpParser:
                 continue
 
             out.append(ch)
+            out_len += 1
             if self._in_room_short:
                 self._room_short_parts.append(ch)
             i += 1
 
-        plain = html.unescape("".join(out)) if self._mode in (0, 1) else "".join(out)
-        return plain, events
+        _flush_link()
+        raw_joined = "".join(out)
+        if self._mode in (0, 1) and "&" in raw_joined:
+            plain, links = _unescape_preserving_links(raw_joined, links)
+        else:
+            plain = html.unescape(raw_joined) if self._mode in (0, 1) else raw_joined
+        return plain, events, links
     def _apply_mode(self, code: int):
         if code in (0, 1, 2):
             self._mode = code
@@ -357,7 +477,7 @@ class MxpParser:
                     send_attrs[m.group(1).upper()] = html.unescape(val)
                 return MxpEvent(kind="send_start", tag=tag, attrs=send_attrs)
 
-        if tag == "SEND":
+        if tag in ("SEND", "A"):
             return MxpEvent(
                 kind="send_end" if closing else "send_start", tag=tag, attrs=attrs
             )
