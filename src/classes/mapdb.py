@@ -61,6 +61,20 @@ class MapDB:
         self.conn.executescript(SCHEMA_SQL)
         self._migrate_schema()
         self.conn.commit()
+        self._local_rev: int = 0
+        self._rx_graph_cache: dict[tuple[bool, tuple[int, int]], object] = {}
+
+    @property
+    def revision(self) -> tuple[int, int]:
+        row = self.conn.execute("PRAGMA data_version").fetchone()
+        db_ver = int(row[0]) if row is not None else 0
+        return (self._local_rev, db_ver)
+
+    def _commit(self) -> None:
+        self.conn.commit()
+        self._local_rev += 1
+        self._rx_graph_cache.clear()
+
 
     def _migrate_schema(self) -> None:
         obj_cols = {
@@ -145,7 +159,7 @@ class MapDB:
         self.conn.close()
 
     def save(self) -> None:
-        self.conn.commit()
+        self._commit()
     # --- Zones ---
 
     def ensure_zone(self, name: str) -> int:
@@ -160,7 +174,7 @@ class MapDB:
             "INSERT INTO ZoneTbl (Name) VALUES (?)",
             (clean,),
         )
-        self.conn.commit()
+        self._commit()
         return int(cur.lastrowid)
 
     def get_all_zones(self) -> list[sqlite3.Row]:
@@ -214,7 +228,7 @@ class MapDB:
                 room_graphic_border.strip(),
             ),
         )
-        self.conn.commit()
+        self._commit()
         return int(cur.lastrowid)
 
     def seed_initial_room(self, zone_name: str, room_name: str) -> int:
@@ -267,7 +281,7 @@ class MapDB:
             "DELETE FROM ObjectTbl WHERE ObjID = ?",
             (target_id,),
         )
-        self.conn.commit()
+        self._commit()
         return True
 
     def update_room_coords(
@@ -283,7 +297,7 @@ class MapDB:
                 "UPDATE ObjectTbl SET X = ?, Y = ?, Z = ? WHERE ObjID = ?",
                 (int(x), int(y), int(z), int(obj_id)),
             )
-        self.conn.commit()
+        self._commit()
 
     def update_room(
         self,
@@ -349,7 +363,7 @@ class MapDB:
             f"UPDATE ObjectTbl SET {', '.join(fields)} WHERE ObjID = ?",
             params,
         )
-        self.conn.commit()
+        self._commit()
 
     # --- Room Metadata Setters ---
 
@@ -358,28 +372,28 @@ class MapDB:
             "UPDATE ObjectTbl SET RoomID = ? WHERE ObjID = ?",
             (room_id.strip(), int(obj_id)),
         )
-        self.conn.commit()
+        self._commit()
 
     def set_room_cost(self, obj_id: int, room_cost: float) -> None:
         self.conn.execute(
             "UPDATE ObjectTbl SET RoomCost = ? WHERE ObjID = ?",
             (float(room_cost), int(obj_id)),
         )
-        self.conn.commit()
+        self._commit()
 
     def set_room_name(self, obj_id: int, room_name: str) -> None:
         self.conn.execute(
             "UPDATE ObjectTbl SET RoomName = ? WHERE ObjID = ?",
             (room_name.strip(), int(obj_id)),
         )
-        self.conn.commit()
+        self._commit()
 
     def set_room_zone(self, obj_id: int, zone_id: int) -> None:
         self.conn.execute(
             "UPDATE ObjectTbl SET ZoneID = ? WHERE ObjID = ?",
             (int(zone_id), int(obj_id)),
         )
-        self.conn.commit()
+        self._commit()
 
     def set_room_zone_name(self, obj_id: int, zone_name: str) -> int:
         zone_id = self.ensure_zone(zone_name)
@@ -402,7 +416,7 @@ class MapDB:
             f"UPDATE ObjectTbl SET {col} = ? WHERE ObjID = ?",
             (1 if enabled else 0, int(obj_id)),
         )
-        self.conn.commit()
+        self._commit()
         return True
 
     def set_room_note(self, obj_id: int, room_note: str) -> None:
@@ -410,14 +424,14 @@ class MapDB:
             "UPDATE ObjectTbl SET RoomNote = ? WHERE ObjID = ?",
             (room_note.strip(), int(obj_id)),
         )
-        self.conn.commit()
+        self._commit()
 
     def set_room_type(self, obj_id: int, room_type: str) -> None:
         self.conn.execute(
             "UPDATE ObjectTbl SET RoomType = ? WHERE ObjID = ?",
             (room_type.strip().lower(), int(obj_id)),
         )
-        self.conn.commit()
+        self._commit()
 
     def set_room_align(self, obj_id: int, room_align: str) -> None:
         clean_align = room_align.strip().lower() or "neutral"
@@ -425,14 +439,14 @@ class MapDB:
             "UPDATE ObjectTbl SET RoomAlign = ? WHERE ObjID = ?",
             (clean_align, int(obj_id)),
         )
-        self.conn.commit()
+        self._commit()
 
     def set_room_graphic(self, obj_id: int, room_graphic: str) -> None:
         self.conn.execute(
             "UPDATE ObjectTbl SET RoomGraphic = ? WHERE ObjID = ?",
             (room_graphic.strip(), int(obj_id)),
         )
-        self.conn.commit()
+        self._commit()
 
     def set_room_graphic_border(
         self, obj_id: int, room_graphic_border: str
@@ -441,7 +455,7 @@ class MapDB:
             "UPDATE ObjectTbl SET RoomGraphicBorder = ? WHERE ObjID = ?",
             (room_graphic_border.strip(), int(obj_id)),
         )
-        self.conn.commit()
+        self._commit()
     # --- Alternate / Day-Night Room Names (RoomNameTbl) ---
 
     def add_room_name(self, obj_id: int, alt_name: str) -> None:
@@ -456,7 +470,7 @@ class MapDB:
             """,
             (int(obj_id), clean),
         )
-        self.conn.commit()
+        self._commit()
 
     def remove_room_name(self, obj_id: int, alt_name: str) -> None:
         self.conn.execute(
@@ -466,7 +480,7 @@ class MapDB:
             """,
             (int(obj_id), alt_name.strip()),
         )
-        self.conn.commit()
+        self._commit()
 
     def get_room_names(self, obj_id: int) -> list[str]:
         rows = self.conn.execute(
@@ -482,14 +496,14 @@ class MapDB:
             "UPDATE ExitTbl SET ToID = NULL WHERE ExitID = ?",
             (int(exit_id),),
         )
-        self.conn.commit()
+        self._commit()
 
     def delete_exit(self, exit_id: int) -> None:
         self.conn.execute(
             "DELETE FROM ExitTbl WHERE ExitID = ?",
             (int(exit_id),),
         )
-        self.conn.commit()
+        self._commit()
 
     def unlink_exit_dir(self, from_id: int, direction: str) -> bool:
         cur = self.conn.execute(
@@ -500,7 +514,7 @@ class MapDB:
             """,
             (int(from_id), direction.strip()),
         )
-        self.conn.commit()
+        self._commit()
         return cur.rowcount > 0
 
     def delete_exit_dir(self, from_id: int, direction: str) -> bool:
@@ -511,7 +525,7 @@ class MapDB:
             """,
             (int(from_id), direction.strip()),
         )
-        self.conn.commit()
+        self._commit()
         return cur.rowcount > 0
 
     def set_exit_cost(
@@ -525,7 +539,7 @@ class MapDB:
             """,
             (float(exit_cost), int(from_id), direction.strip()),
         )
-        self.conn.commit()
+        self._commit()
         return cur.rowcount > 0
 
     def set_exit_command(
@@ -539,7 +553,7 @@ class MapDB:
             """,
             (exit_command.strip(), int(from_id), direction.strip()),
         )
-        self.conn.commit()
+        self._commit()
         return cur.rowcount > 0
 
     def get_exit_by_dir(
@@ -598,7 +612,7 @@ class MapDB:
                 """,
                 (int(from_id), to_id, clean_dir, clean_cmd, clean_type, float(cost)),
             )
-        self.conn.commit()
+        self._commit()
     # --- Room Lookups & Queries ---
 
     def find_room_at(
