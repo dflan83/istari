@@ -38,14 +38,13 @@ if str(ROOT) not in sys.path:
 from src.classes.alias import AliasManager
 from src.classes.ansi import AnsiParser
 from src.classes.automap import AutoMapPanel
-from src.classes.classes import ClassManager
+from src.classes.classes import ClassManager, parse_args
 from src.classes.cmdparser import CmdParser
 from src.classes.history import HistoryLineEdit
 from src.classes.telnet import MudThread
 from src.classes.theme import DARK_SLATE, THEMES, Theme
 from src.classes.trigger import TriggerManager
 from src.classes.variables import VariableManager
-
 
 class MudOutputEdit(QTextEdit):
     linkCommand = Signal(str, bool)  # (command, prompt_only)
@@ -55,37 +54,46 @@ class MudOutputEdit(QTextEdit):
         self.links_enabled = False
         self.setMouseTracking(True)
 
-    def mouseMoveEvent(self, event):
+    def _is_link_clickable(self, raw_href: str) -> bool:
         if self.links_enabled:
-            raw_href = self.anchorAt(event.position().toPoint())
-            if raw_href:
-                self.viewport().setCursor(Qt.CursorShape.PointingHandCursor)
-                try:
-                    data = json.loads(raw_href)
-                    hint = data.get("hint") or data.get("href", "")
-                    if hint:
-                        self.setToolTip(hint)
-                except (ValueError, TypeError):
-                    pass
-                super().mouseMoveEvent(event)
-                return
+            return True
+        try:
+            data = json.loads(raw_href)
+            return bool(data.get("help_link", False))
+        except (ValueError, TypeError):
+            return False
+
+    def mouseMoveEvent(self, event):
+        raw_href = self.anchorAt(event.position().toPoint())
+        if raw_href and self._is_link_clickable(raw_href):
+            self.viewport().setCursor(Qt.CursorShape.PointingHandCursor)
+            try:
+                data = json.loads(raw_href)
+                hint = data.get("hint") or data.get("href", "")
+                if hint:
+                    self.setToolTip(hint)
+            except (ValueError, TypeError):
+                pass
+            super().mouseMoveEvent(event)
+            return
+        if self.viewport().cursor().shape() == Qt.CursorShape.PointingHandCursor:
             self.viewport().setCursor(Qt.CursorShape.IBeamCursor)
-            if self.toolTip():
-                self.setToolTip("")
+        if self.toolTip():
+            self.setToolTip("")
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event):
         if (
-            self.links_enabled
-            and event.button() == Qt.MouseButton.LeftButton
+            event.button() == Qt.MouseButton.LeftButton
             and not self.textCursor().hasSelection()
         ):
             raw_href = self.anchorAt(event.position().toPoint())
-            if raw_href:
+            if raw_href and self._is_link_clickable(raw_href):
                 self._activate_link(raw_href, event.globalPosition().toPoint())
                 event.accept()
                 return
         super().mouseReleaseEvent(event)
+
 
     def _activate_link(self, raw_href: str, global_pos):
         try:
@@ -264,6 +272,56 @@ class MudClient(QMainWindow):
         self.ansi = AnsiParser(self.theme)
         self._local_echo = True
         self.initUI()
+
+    def _echoHelp(self, raw_cmd: str = "#help"):
+        hm = self.cmd_parser.help_manager
+        if hm is None:
+            return
+        stripped = raw_cmd.strip()
+        if stripped.lower() == "#help":
+            text, links = hm.format_overview_rich()
+        else:
+            tokens = parse_args(stripped[6:].strip())
+            text, links = (
+                hm.format_topic_rich(tokens[0])
+                if tokens
+                else hm.format_overview_rich()
+            )
+
+        cursor = self.textEdit.textCursor()
+        cursor.movePosition(QTextCursor.MoveOperation.End)
+        if cursor.position() > 0 and cursor.columnNumber() > 0:
+            cursor.insertText("\n")
+        base_pos = cursor.position()
+
+        fmt = self.ansi.current_format()
+        fmt.setForeground(QColor(self.theme.echo))
+        cursor.insertText(f"{text}\n", fmt)
+
+        for lk in links:
+            link_fmt = QTextCharFormat()
+            link_fmt.setForeground(QColor(self.theme.echo))
+            link_fmt.setFontUnderline(True)
+            link_fmt.setAnchor(True)
+            link_fmt.setAnchorHref(
+                json.dumps(
+                    {
+                        "href": lk.command,
+                        "hint": lk.hint,
+                        "prompt": False,
+                        "is_url": False,
+                        "help_link": True,
+                    }
+                )
+            )
+            span = QTextCursor(self.textEdit.document())
+            span.setPosition(base_pos + lk.start)
+            span.setPosition(base_pos + lk.end, QTextCursor.MoveMode.KeepAnchor)
+            span.mergeCharFormat(link_fmt)
+
+        self.textEdit.setTextCursor(cursor)
+        self.textEdit.ensureCursorVisible()
+
 
     def _prompt_login_password(self, character: str) -> str | None:
         pwd, ok = QInputDialog.getText(
@@ -618,10 +676,7 @@ class MudClient(QMainWindow):
         self.autoMapPanel.apply_theme(theme)
 
     def showCommandHelp(self):
-        if self.cmd_parser.help_manager is not None:
-            self._echoLine(
-                self.cmd_parser.help_manager.format_overview(), self.theme.echo
-            )
+        self._echoHelp("#help")
 
     def openOptions(self):
         dialog = OptionsDialog(
@@ -672,6 +727,12 @@ class MudClient(QMainWindow):
             self.commandLineEdit.clear()
         else:
             self.commandLineEdit.selectAll()
+
+        low_cmd = raw.strip().lower()
+        if low_cmd == "#help" or low_cmd.startswith("#help "):
+            self.commandLineEdit.record(raw)
+            self._echoHelp(raw)
+            return
 
         record, feedback, to_send = self.cmd_parser.parse(raw, self._local_echo)
         if record:
@@ -735,6 +796,12 @@ class MudClient(QMainWindow):
             self.commandLineEdit.setText(cmd)
             self.commandLineEdit.setFocus()
             return
+
+        low_cmd = cmd.strip().lower()
+        if low_cmd == "#help" or low_cmd.startswith("#help "):
+            self._echoHelp(cmd)
+            return
+        
         record, feedback, to_send = self.cmd_parser.parse(cmd, self._local_echo)
         if record:
             self.commandLineEdit.record(cmd)
