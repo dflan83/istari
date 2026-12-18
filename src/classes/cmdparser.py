@@ -22,6 +22,8 @@ _DEFER_EXPANSION_PREFIXES = (
 
 MAX_LOOP_ITERS = 1000
 _LOOP_VAR_RE = re.compile(r"%i\b", re.IGNORECASE)
+_ROOMFIND_RE = re.compile(r"%roomfind\(\s*([^)]*?)\s*\)", re.IGNORECASE)
+_PATHLEN_RE = re.compile(r"%pathlen\(\s*([^)]*?)\s*\)", re.IGNORECASE)
 
 
 class CmdParser:
@@ -32,6 +34,10 @@ class CmdParser:
         triggers: TriggerManager | None = None,
         variables: VariableManager | None = None,
         walk_handler=None,
+        map_handler=None,
+        move_translator=None,
+        room_find_fn=None,
+        path_len_fn=None,
         connect_handler=None,
         disconnect_handler=None,
     ):
@@ -40,6 +46,10 @@ class CmdParser:
         self.triggers = triggers
         self.variables = variables
         self.walk_handler = walk_handler
+        self.map_handler = map_handler
+        self.move_translator = move_translator
+        self.room_find_fn = room_find_fn
+        self.path_len_fn = path_len_fn
         self.connect_handler = connect_handler
         self.disconnect_handler = disconnect_handler
         self.expr = ExprEvaluator(self._lookup_var)
@@ -68,6 +78,22 @@ class CmdParser:
             return text
         replacement = format_typed_value(locals_map["%i"])
         return _LOOP_VAR_RE.sub(lambda _m: replacement, text)
+
+    def _expand_map_funcs(self, text: str) -> str:
+        if "%" not in text:
+            return text
+        out = text
+        if self.room_find_fn is not None and "%roomfind(" in out.lower():
+            def _sub_find(m: re.Match[str]) -> str:
+                arg = m.group(1).strip().strip("\"'")
+                return str(self.room_find_fn(arg))
+            out = _ROOMFIND_RE.sub(_sub_find, out)
+        if self.path_len_fn is not None and "%pathlen(" in out.lower():
+            def _sub_len(m: re.Match[str]) -> str:
+                arg = m.group(1).strip().strip("\"'")
+                return str(self.path_len_fn(arg))
+            out = _PATHLEN_RE.sub(_sub_len, out)
+        return out
 
     def parse(
         self,
@@ -124,6 +150,7 @@ class CmdParser:
 
         if not lower.startswith(_DEFER_EXPANSION_PREFIXES):
             stripped = self._apply_locals(stripped, locals_map)
+            stripped = self._expand_map_funcs(stripped)
             if self.variables is not None:
                 stripped = self.variables.expand(stripped)
             lower = stripped.lower()
@@ -177,6 +204,11 @@ class CmdParser:
             _ok, feedback = self.walk_handler(rest, False)
             return feedback, []
 
+        if self.map_handler is not None and stripped.startswith("#"):
+            handled, feedback = self.map_handler(stripped)
+            if handled:
+                return (feedback if interactive else ""), []
+
         if self.classes is not None:
             handled, feedback = self.classes.handle_command(
                 stripped, interactive=interactive
@@ -204,6 +236,11 @@ class CmdParser:
         if handled:
             return feedback, []
 
+        if self.move_translator is not None:
+            translated = self.move_translator(stripped)
+            if translated != stripped:
+                stripped = translated
+
         matched_alias, expanded_segments = self.aliases.expand_once(stripped)
         if not matched_alias:
             return "", [stripped]
@@ -226,7 +263,8 @@ class CmdParser:
             return "[Variables] Usage: #math {name} {expression}", []
         name = tokens[0].lstrip("@").strip()
         try:
-            result = self.expr.eval_value(tokens[1], locals_map=locals_map)
+            expr_str = self._expand_map_funcs(tokens[1])
+            result = self.expr.eval_value(expr_str, locals_map=locals_map)
         except ExprError as exc:
             return f"[Variables] Math error: {exc}", []
         if isinstance(result, float) and result.is_integer():
@@ -238,13 +276,14 @@ class CmdParser:
             return "", []
         group_tag = f"[{var.group}] " if var.group != "always" else ""
         return f"{group_tag}@{var.name} = {format_typed_value(var.value)}", []
+
     def _handle_if(
         self, rest: str, depth: int, locals_map: dict[str, Any] | None
     ) -> tuple[str, list[str]]:
         tokens = parse_args(rest)
         if len(tokens) < 2:
             return "[CmdParser] Usage: #if {condition} {then_commands} [{else_commands}]", []
-        cond_expr = tokens[0]
+        cond_expr = self._expand_map_funcs(tokens[0])
         then_body = tokens[1]
         else_body = tokens[2] if len(tokens) >= 3 else ""
         try:
@@ -258,7 +297,6 @@ class CmdParser:
             split_commands(chosen), depth + 1, locals_map
         )
         return "\n".join(feedback_list), server_cmds
-
     def _handle_loop(
         self, rest: str, depth: int, locals_map: dict[str, Any] | None
     ) -> tuple[str, list[str]]:
@@ -266,8 +304,16 @@ class CmdParser:
         if len(tokens) < 3:
             return "[CmdParser] Usage: #loop {start} {end} {commands}", []
         try:
-            start_val = int(self.expr.eval_value(tokens[0], locals_map=locals_map))
-            end_val = int(self.expr.eval_value(tokens[1], locals_map=locals_map))
+            start_val = int(
+                self.expr.eval_value(
+                    self._expand_map_funcs(tokens[0]), locals_map=locals_map
+                )
+            )
+            end_val = int(
+                self.expr.eval_value(
+                    self._expand_map_funcs(tokens[1]), locals_map=locals_map
+                )
+            )
         except (ExprError, TypeError, ValueError) as exc:
             return f"[CmdParser] #loop error: {exc}", []
 
@@ -299,7 +345,9 @@ class CmdParser:
         if len(tokens) < 2:
             return "[CmdParser] Usage: #forall {list_or_dict_expr} {commands}", []
         try:
-            collection = self.expr.eval_value(tokens[0], locals_map=locals_map)
+            collection = self.expr.eval_value(
+                self._expand_map_funcs(tokens[0]), locals_map=locals_map
+            )
         except ExprError as exc:
             return f"[CmdParser] #forall error: {exc}", []
 
@@ -335,7 +383,7 @@ class CmdParser:
         tokens = parse_args(rest)
         if len(tokens) < 2:
             return "[CmdParser] Usage: #while {condition} {commands}", []
-        cond_expr = tokens[0]
+        cond_expr = self._expand_map_funcs(tokens[0])
         body_segments = split_commands(tokens[1])
         if not body_segments:
             return "", []

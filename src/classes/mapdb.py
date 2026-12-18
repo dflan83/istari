@@ -10,12 +10,19 @@ CREATE TABLE IF NOT EXISTS ZoneTbl (
 CREATE TABLE IF NOT EXISTS ObjectTbl (
     ObjID INTEGER PRIMARY KEY AUTOINCREMENT,
     ZoneID INTEGER NOT NULL,
-    Name TEXT NOT NULL,
+    RoomName TEXT NOT NULL,
+    RoomID TEXT NOT NULL DEFAULT '',
     X INTEGER NOT NULL DEFAULT 0,
     Y INTEGER NOT NULL DEFAULT 0,
     Z INTEGER NOT NULL DEFAULT 0,
     NoEnter INTEGER NOT NULL DEFAULT 0,
     IsStub INTEGER NOT NULL DEFAULT 0,
+    RoomCost REAL NOT NULL DEFAULT 0.0,
+    RoomNote TEXT NOT NULL DEFAULT '',
+    RoomType TEXT NOT NULL DEFAULT '',
+    RoomAlign TEXT NOT NULL DEFAULT 'neutral',
+    RoomGraphic TEXT NOT NULL DEFAULT '',
+    RoomGraphicBorder TEXT NOT NULL DEFAULT '',
     FOREIGN KEY (ZoneID) REFERENCES ZoneTbl(ZoneID)
 );
 
@@ -24,12 +31,22 @@ CREATE TABLE IF NOT EXISTS ExitTbl (
     FromID INTEGER NOT NULL,
     ToID INTEGER,
     Dir TEXT NOT NULL,
+    ExitCommand TEXT NOT NULL DEFAULT '',
     ExitType TEXT NOT NULL DEFAULT 'walk',
-    Cost REAL NOT NULL DEFAULT 1.0,
+    ExitCost REAL NOT NULL DEFAULT 1.0,
     FOREIGN KEY (FromID) REFERENCES ObjectTbl(ObjID),
     FOREIGN KEY (ToID) REFERENCES ObjectTbl(ObjID),
     UNIQUE (FromID, Dir)
 );
+
+CREATE TABLE IF NOT EXISTS RoomNameTbl (
+    NameID INTEGER PRIMARY KEY AUTOINCREMENT,
+    ObjID INTEGER NOT NULL,
+    RoomName TEXT NOT NULL,
+    FOREIGN KEY (ObjID) REFERENCES ObjectTbl(ObjID) ON DELETE CASCADE,
+    UNIQUE (ObjID, RoomName)
+);
+
 """
 
 
@@ -40,14 +57,96 @@ class MapDB:
         self.conn = sqlite3.connect(str(self.db_path))
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA foreign_keys = ON")
+        self.conn.execute("PRAGMA journal_mode = WAL")
         self.conn.executescript(SCHEMA_SQL)
+        self._migrate_schema()
         self.conn.commit()
+
+    def _migrate_schema(self) -> None:
+        obj_cols = {
+            row["name"]
+            for row in self.conn.execute("PRAGMA table_info(ObjectTbl)").fetchall()
+        }
+
+        if "Name" in obj_cols and "RoomName" not in obj_cols:
+            self.conn.execute("ALTER TABLE ObjectTbl RENAME COLUMN Name TO RoomName")
+            obj_cols.remove("Name")
+            obj_cols.add("RoomName")
+        if "Cost" in obj_cols and "RoomCost" not in obj_cols:
+            self.conn.execute("ALTER TABLE ObjectTbl RENAME COLUMN Cost TO RoomCost")
+            obj_cols.remove("Cost")
+            obj_cols.add("RoomCost")
+        if "Note" in obj_cols and "RoomNote" not in obj_cols:
+            self.conn.execute("ALTER TABLE ObjectTbl RENAME COLUMN Note TO RoomNote")
+            obj_cols.remove("Note")
+            obj_cols.add("RoomNote")
+
+        obj_migrations = [
+            ("RoomID", "TEXT NOT NULL DEFAULT ''"),
+            ("RoomCost", "REAL NOT NULL DEFAULT 0.0"),
+            ("RoomNote", "TEXT NOT NULL DEFAULT ''"),
+            ("RoomType", "TEXT NOT NULL DEFAULT ''"),
+            ("RoomAlign", "TEXT NOT NULL DEFAULT 'neutral'"),
+            ("RoomGraphic", "TEXT NOT NULL DEFAULT ''"),
+            ("RoomGraphicBorder", "TEXT NOT NULL DEFAULT ''"),
+        ]
+        for col, col_def in obj_migrations:
+            if col not in obj_cols:
+                self.conn.execute(
+                    f"ALTER TABLE ObjectTbl ADD COLUMN {col} {col_def}"
+                )
+
+        exit_cols = {
+            row["name"]
+            for row in self.conn.execute("PRAGMA table_info(ExitTbl)").fetchall()
+        }
+        if "Command" in exit_cols and "ExitCommand" not in exit_cols:
+            self.conn.execute(
+                "ALTER TABLE ExitTbl RENAME COLUMN Command TO ExitCommand"
+            )
+            exit_cols.remove("Command")
+            exit_cols.add("ExitCommand")
+        if "Cost" in exit_cols and "ExitCost" not in exit_cols:
+            self.conn.execute(
+                "ALTER TABLE ExitTbl RENAME COLUMN Cost TO ExitCost"
+            )
+            exit_cols.remove("Cost")
+            exit_cols.add("ExitCost")
+
+        if "ExitCommand" not in exit_cols:
+            self.conn.execute(
+                "ALTER TABLE ExitTbl ADD COLUMN ExitCommand TEXT NOT NULL DEFAULT ''"
+            )
+        if "ExitCost" not in exit_cols:
+            self.conn.execute(
+                "ALTER TABLE ExitTbl ADD COLUMN ExitCost REAL NOT NULL DEFAULT 1.0"
+            )
+
+        rn_cols = {
+            row["name"]
+            for row in self.conn.execute("PRAGMA table_info(RoomNameTbl)").fetchall()
+        }
+        if "Name" in rn_cols and "RoomName" not in rn_cols:
+            self.conn.execute(
+                "ALTER TABLE RoomNameTbl RENAME COLUMN Name TO RoomName"
+            )
+
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_object_roomid ON ObjectTbl(RoomID)"
+        )
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_object_zone_z ON ObjectTbl(ZoneID, Z)"
+        )
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_roomname_name ON RoomNameTbl(RoomName)"
+        )
 
     def close(self) -> None:
         self.conn.close()
 
     def save(self) -> None:
         self.conn.commit()
+    # --- Zones ---
 
     def ensure_zone(self, name: str) -> int:
         clean = name.strip()
@@ -64,6 +163,13 @@ class MapDB:
         self.conn.commit()
         return int(cur.lastrowid)
 
+    def get_all_zones(self) -> list[sqlite3.Row]:
+        return self.conn.execute(
+            "SELECT ZoneID, Name FROM ZoneTbl ORDER BY ZoneID"
+        ).fetchall()
+
+    # --- Rooms (CRUD) ---
+
     def add_room(
         self,
         zone_id: int,
@@ -73,20 +179,39 @@ class MapDB:
         z: int = 0,
         no_enter: int = 0,
         is_stub: int = 0,
+        room_id: str = "",
+        room_cost: float = 0.0,
+        room_note: str = "",
+        room_type: str = "",
+        room_align: str = "neutral",
+        room_graphic: str = "",
+        room_graphic_border: str = "",
     ) -> int:
+        clean_align = room_align.strip().lower() or "neutral"
         cur = self.conn.execute(
             """
-            INSERT INTO ObjectTbl (ZoneID, Name, X, Y, Z, NoEnter, IsStub)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO ObjectTbl (
+                ZoneID, RoomName, RoomID, X, Y, Z,
+                NoEnter, IsStub, RoomCost, RoomNote,
+                RoomType, RoomAlign, RoomGraphic, RoomGraphicBorder
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 int(zone_id),
                 name.strip(),
+                room_id.strip(),
                 int(x),
                 int(y),
                 int(z),
                 int(no_enter),
                 int(is_stub),
+                float(room_cost),
+                room_note.strip(),
+                room_type.strip().lower(),
+                clean_align,
+                room_graphic.strip(),
+                room_graphic_border.strip(),
             ),
         )
         self.conn.commit()
@@ -109,9 +234,41 @@ class MapDB:
 
     def get_room(self, obj_id: int) -> sqlite3.Row | None:
         return self.conn.execute(
-            "SELECT * FROM ObjectTbl WHERE ObjID = ?",
+            """
+            SELECT o.*, z.Name AS ZoneName
+            FROM ObjectTbl o
+            JOIN ZoneTbl z ON z.ZoneID = o.ZoneID
+            WHERE o.ObjID = ?
+            """,
             (int(obj_id),),
         ).fetchone()
+
+    def delete_room(self, obj_id: int) -> bool:
+        target_id = int(obj_id)
+        existing = self.conn.execute(
+            "SELECT ObjID FROM ObjectTbl WHERE ObjID = ?",
+            (target_id,),
+        ).fetchone()
+        if existing is None:
+            return False
+        self.conn.execute(
+            "UPDATE ExitTbl SET ToID = NULL WHERE ToID = ?",
+            (target_id,),
+        )
+        self.conn.execute(
+            "DELETE FROM ExitTbl WHERE FromID = ?",
+            (target_id,),
+        )
+        self.conn.execute(
+            "DELETE FROM RoomNameTbl WHERE ObjID = ?",
+            (target_id,),
+        )
+        self.conn.execute(
+            "DELETE FROM ObjectTbl WHERE ObjID = ?",
+            (target_id,),
+        )
+        self.conn.commit()
+        return True
 
     def update_room_coords(
         self, obj_id: int, x: int, y: int, z: int | None = None
@@ -128,11 +285,6 @@ class MapDB:
             )
         self.conn.commit()
 
-    def get_all_zones(self) -> list[sqlite3.Row]:
-        return self.conn.execute(
-            "SELECT ZoneID, Name FROM ZoneTbl ORDER BY ZoneID"
-        ).fetchall()
-
     def update_room(
         self,
         obj_id: int,
@@ -143,26 +295,187 @@ class MapDB:
         z: int,
         no_enter: int,
         is_stub: int,
+        room_id: str | None = None,
+        room_cost: float | None = None,
+        room_note: str | None = None,
+        room_type: str | None = None,
+        room_align: str | None = None,
+        room_graphic: str | None = None,
+        room_graphic_border: str | None = None,
     ) -> None:
+        fields = [
+            "ZoneID = ?",
+            "RoomName = ?",
+            "X = ?",
+            "Y = ?",
+            "Z = ?",
+            "NoEnter = ?",
+            "IsStub = ?",
+        ]
+        params: list[object] = [
+            int(zone_id),
+            name.strip(),
+            int(x),
+            int(y),
+            int(z),
+            int(no_enter),
+            int(is_stub),
+        ]
+
+        if room_id is not None:
+            fields.append("RoomID = ?")
+            params.append(room_id.strip())
+        if room_cost is not None:
+            fields.append("RoomCost = ?")
+            params.append(float(room_cost))
+        if room_note is not None:
+            fields.append("RoomNote = ?")
+            params.append(room_note.strip())
+        if room_type is not None:
+            fields.append("RoomType = ?")
+            params.append(room_type.strip().lower())
+        if room_align is not None:
+            fields.append("RoomAlign = ?")
+            params.append(room_align.strip().lower() or "neutral")
+        if room_graphic is not None:
+            fields.append("RoomGraphic = ?")
+            params.append(room_graphic.strip())
+        if room_graphic_border is not None:
+            fields.append("RoomGraphicBorder = ?")
+            params.append(room_graphic_border.strip())
+
+        params.append(int(obj_id))
         self.conn.execute(
-            """
-            UPDATE ObjectTbl
-            SET ZoneID = ?, Name = ?, X = ?, Y = ?, Z = ?,
-                NoEnter = ?, IsStub = ?
-            WHERE ObjID = ?
-            """,
-            (
-                int(zone_id),
-                name.strip(),
-                int(x),
-                int(y),
-                int(z),
-                int(no_enter),
-                int(is_stub),
-                int(obj_id),
-            ),
+            f"UPDATE ObjectTbl SET {', '.join(fields)} WHERE ObjID = ?",
+            params,
         )
         self.conn.commit()
+
+    # --- Room Metadata Setters ---
+
+    def set_room_id(self, obj_id: int, room_id: str) -> None:
+        self.conn.execute(
+            "UPDATE ObjectTbl SET RoomID = ? WHERE ObjID = ?",
+            (room_id.strip(), int(obj_id)),
+        )
+        self.conn.commit()
+
+    def set_room_cost(self, obj_id: int, room_cost: float) -> None:
+        self.conn.execute(
+            "UPDATE ObjectTbl SET RoomCost = ? WHERE ObjID = ?",
+            (float(room_cost), int(obj_id)),
+        )
+        self.conn.commit()
+
+    def set_room_name(self, obj_id: int, room_name: str) -> None:
+        self.conn.execute(
+            "UPDATE ObjectTbl SET RoomName = ? WHERE ObjID = ?",
+            (room_name.strip(), int(obj_id)),
+        )
+        self.conn.commit()
+
+    def set_room_zone(self, obj_id: int, zone_id: int) -> None:
+        self.conn.execute(
+            "UPDATE ObjectTbl SET ZoneID = ? WHERE ObjID = ?",
+            (int(zone_id), int(obj_id)),
+        )
+        self.conn.commit()
+
+    def set_room_zone_name(self, obj_id: int, zone_name: str) -> int:
+        zone_id = self.ensure_zone(zone_name)
+        self.set_room_zone(obj_id, zone_id)
+        return zone_id
+
+    def set_room_flag(self, obj_id: int, flag: str, enabled: bool) -> bool:
+        clean = flag.strip().lower()
+        col_map = {
+            "noenter": "NoEnter",
+            "no_enter": "NoEnter",
+            "stub": "IsStub",
+            "isstub": "IsStub",
+            "is_stub": "IsStub",
+        }
+        col = col_map.get(clean)
+        if col is None:
+            return False
+        self.conn.execute(
+            f"UPDATE ObjectTbl SET {col} = ? WHERE ObjID = ?",
+            (1 if enabled else 0, int(obj_id)),
+        )
+        self.conn.commit()
+        return True
+
+    def set_room_note(self, obj_id: int, room_note: str) -> None:
+        self.conn.execute(
+            "UPDATE ObjectTbl SET RoomNote = ? WHERE ObjID = ?",
+            (room_note.strip(), int(obj_id)),
+        )
+        self.conn.commit()
+
+    def set_room_type(self, obj_id: int, room_type: str) -> None:
+        self.conn.execute(
+            "UPDATE ObjectTbl SET RoomType = ? WHERE ObjID = ?",
+            (room_type.strip().lower(), int(obj_id)),
+        )
+        self.conn.commit()
+
+    def set_room_align(self, obj_id: int, room_align: str) -> None:
+        clean_align = room_align.strip().lower() or "neutral"
+        self.conn.execute(
+            "UPDATE ObjectTbl SET RoomAlign = ? WHERE ObjID = ?",
+            (clean_align, int(obj_id)),
+        )
+        self.conn.commit()
+
+    def set_room_graphic(self, obj_id: int, room_graphic: str) -> None:
+        self.conn.execute(
+            "UPDATE ObjectTbl SET RoomGraphic = ? WHERE ObjID = ?",
+            (room_graphic.strip(), int(obj_id)),
+        )
+        self.conn.commit()
+
+    def set_room_graphic_border(
+        self, obj_id: int, room_graphic_border: str
+    ) -> None:
+        self.conn.execute(
+            "UPDATE ObjectTbl SET RoomGraphicBorder = ? WHERE ObjID = ?",
+            (room_graphic_border.strip(), int(obj_id)),
+        )
+        self.conn.commit()
+    # --- Alternate / Day-Night Room Names (RoomNameTbl) ---
+
+    def add_room_name(self, obj_id: int, alt_name: str) -> None:
+        clean = alt_name.strip()
+        if not clean:
+            return
+        self.conn.execute(
+            """
+            INSERT INTO RoomNameTbl (ObjID, RoomName)
+            VALUES (?, ?)
+            ON CONFLICT(ObjID, RoomName) DO NOTHING
+            """,
+            (int(obj_id), clean),
+        )
+        self.conn.commit()
+
+    def remove_room_name(self, obj_id: int, alt_name: str) -> None:
+        self.conn.execute(
+            """
+            DELETE FROM RoomNameTbl
+            WHERE ObjID = ? AND LOWER(RoomName) = LOWER(?)
+            """,
+            (int(obj_id), alt_name.strip()),
+        )
+        self.conn.commit()
+
+    def get_room_names(self, obj_id: int) -> list[str]:
+        rows = self.conn.execute(
+            "SELECT RoomName FROM RoomNameTbl WHERE ObjID = ? ORDER BY NameID",
+            (int(obj_id),),
+        ).fetchall()
+        return [str(r["RoomName"]) for r in rows]
+
+    # --- Exit CRUD & Linking ---
 
     def unlink_exit(self, exit_id: int) -> None:
         self.conn.execute(
@@ -178,20 +491,145 @@ class MapDB:
         )
         self.conn.commit()
 
+    def unlink_exit_dir(self, from_id: int, direction: str) -> bool:
+        cur = self.conn.execute(
+            """
+            UPDATE ExitTbl
+            SET ToID = NULL
+            WHERE FromID = ? AND LOWER(Dir) = LOWER(?)
+            """,
+            (int(from_id), direction.strip()),
+        )
+        self.conn.commit()
+        return cur.rowcount > 0
+
+    def delete_exit_dir(self, from_id: int, direction: str) -> bool:
+        cur = self.conn.execute(
+            """
+            DELETE FROM ExitTbl
+            WHERE FromID = ? AND LOWER(Dir) = LOWER(?)
+            """,
+            (int(from_id), direction.strip()),
+        )
+        self.conn.commit()
+        return cur.rowcount > 0
+
+    def set_exit_cost(
+        self, from_id: int, direction: str, exit_cost: float
+    ) -> bool:
+        cur = self.conn.execute(
+            """
+            UPDATE ExitTbl
+            SET ExitCost = ?
+            WHERE FromID = ? AND LOWER(Dir) = LOWER(?)
+            """,
+            (float(exit_cost), int(from_id), direction.strip()),
+        )
+        self.conn.commit()
+        return cur.rowcount > 0
+
+    def set_exit_command(
+        self, from_id: int, direction: str, exit_command: str
+    ) -> bool:
+        cur = self.conn.execute(
+            """
+            UPDATE ExitTbl
+            SET ExitCommand = ?
+            WHERE FromID = ? AND LOWER(Dir) = LOWER(?)
+            """,
+            (exit_command.strip(), int(from_id), direction.strip()),
+        )
+        self.conn.commit()
+        return cur.rowcount > 0
+
+    def get_exit_by_dir(
+        self, from_id: int, direction: str
+    ) -> sqlite3.Row | None:
+        return self.conn.execute(
+            """
+            SELECT *
+            FROM ExitTbl
+            WHERE FromID = ? AND LOWER(Dir) = LOWER(?)
+            LIMIT 1
+            """,
+            (int(from_id), direction.strip()),
+        ).fetchone()
+
+    def upsert_exit(
+        self,
+        from_id: int,
+        direction: str,
+        exit_type: str = "walk",
+        to_id: int | None = None,
+        cost: float = 1.0,
+        command: str = "",
+        allow_clear_target: bool = False,
+    ) -> None:
+        clean_dir = direction.strip().lower()
+        clean_type = (exit_type or "walk").strip().lower()
+        clean_cmd = command.strip()
+
+        if allow_clear_target:
+            self.conn.execute(
+                """
+                INSERT INTO ExitTbl (FromID, ToID, Dir, ExitCommand, ExitType, ExitCost)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(FromID, Dir) DO UPDATE SET
+                    ToID = excluded.ToID,
+                    ExitCommand = excluded.ExitCommand,
+                    ExitType = excluded.ExitType,
+                    ExitCost = excluded.ExitCost
+                """,
+                (int(from_id), to_id, clean_dir, clean_cmd, clean_type, float(cost)),
+            )
+        else:
+            self.conn.execute(
+                """
+                INSERT INTO ExitTbl (FromID, ToID, Dir, ExitCommand, ExitType, ExitCost)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(FromID, Dir) DO UPDATE SET
+                    ToID = COALESCE(excluded.ToID, ExitTbl.ToID),
+                    ExitCommand = CASE
+                        WHEN excluded.ExitCommand != '' THEN excluded.ExitCommand
+                        ELSE ExitTbl.ExitCommand
+                    END,
+                    ExitType = excluded.ExitType,
+                    ExitCost = excluded.ExitCost
+                """,
+                (int(from_id), to_id, clean_dir, clean_cmd, clean_type, float(cost)),
+            )
+        self.conn.commit()
+    # --- Room Lookups & Queries ---
+
     def find_room_at(
         self, x: int, y: int, z: int, name: str
     ) -> int | None:
+        clean = name.strip()
         row = self.conn.execute(
             """
             SELECT ObjID
             FROM ObjectTbl
-            WHERE X = ? AND Y = ? AND Z = ? AND LOWER(Name) = LOWER(?)
+            WHERE X = ? AND Y = ? AND Z = ? AND LOWER(RoomName) = LOWER(?)
             ORDER BY ObjID
             LIMIT 1
             """,
-            (int(x), int(y), int(z), name.strip()),
+            (int(x), int(y), int(z), clean),
         ).fetchone()
-        return int(row["ObjID"]) if row is not None else None
+        if row is not None:
+            return int(row["ObjID"])
+
+        alt_row = self.conn.execute(
+            """
+            SELECT o.ObjID
+            FROM ObjectTbl o
+            JOIN RoomNameTbl rn ON rn.ObjID = o.ObjID
+            WHERE o.X = ? AND o.Y = ? AND o.Z = ? AND LOWER(rn.RoomName) = LOWER(?)
+            ORDER BY o.ObjID
+            LIMIT 1
+            """,
+            (int(x), int(y), int(z), clean),
+        ).fetchone()
+        return int(alt_row["ObjID"]) if alt_row is not None else None
 
     def get_linked_exit_target(
         self, from_id: int, direction: str
@@ -209,6 +647,34 @@ class MapDB:
             return None
         return int(row["ToID"])
 
+    def find_rooms_by_room_id(
+        self, room_id: str, zone_id: int | None = None
+    ) -> list[sqlite3.Row]:
+        clean = room_id.strip()
+        if not clean:
+            return []
+        if zone_id is not None:
+            return self.conn.execute(
+                """
+                SELECT o.ObjID, o.ZoneID, z.Name AS ZoneName, o.RoomName, o.RoomID
+                FROM ObjectTbl o
+                JOIN ZoneTbl z ON z.ZoneID = o.ZoneID
+                WHERE o.ZoneID = ? AND LOWER(o.RoomID) = LOWER(?)
+                ORDER BY o.ObjID
+                """,
+                (int(zone_id), clean),
+            ).fetchall()
+        return self.conn.execute(
+            """
+            SELECT o.ObjID, o.ZoneID, z.Name AS ZoneName, o.RoomName, o.RoomID
+            FROM ObjectTbl o
+            JOIN ZoneTbl z ON z.ZoneID = o.ZoneID
+            WHERE LOWER(o.RoomID) = LOWER(?)
+            ORDER BY o.ObjID
+            """,
+            (clean,),
+        ).fetchall()
+
     def find_rooms_by_name(
         self, name: str, zone_id: int | None = None
     ) -> list[sqlite3.Row]:
@@ -216,62 +682,76 @@ class MapDB:
         if zone_id is not None:
             exact = self.conn.execute(
                 """
-                SELECT o.ObjID, o.ZoneID, z.Name AS ZoneName, o.Name
+                SELECT DISTINCT o.ObjID, o.ZoneID, z.Name AS ZoneName, o.RoomName, o.RoomID
                 FROM ObjectTbl o
                 JOIN ZoneTbl z ON z.ZoneID = o.ZoneID
-                WHERE o.ZoneID = ? AND LOWER(o.Name) = LOWER(?)
+                LEFT JOIN RoomNameTbl rn ON rn.ObjID = o.ObjID
+                WHERE o.ZoneID = ?
+                  AND (LOWER(o.RoomName) = LOWER(?) OR LOWER(rn.RoomName) = LOWER(?))
                 ORDER BY o.ObjID
                 """,
-                (int(zone_id), clean),
+                (int(zone_id), clean, clean),
             ).fetchall()
             if exact:
                 return exact
             return self.conn.execute(
                 """
-                SELECT o.ObjID, o.ZoneID, z.Name AS ZoneName, o.Name
+                SELECT DISTINCT o.ObjID, o.ZoneID, z.Name AS ZoneName, o.RoomName, o.RoomID
                 FROM ObjectTbl o
                 JOIN ZoneTbl z ON z.ZoneID = o.ZoneID
-                WHERE o.ZoneID = ? AND LOWER(o.Name) LIKE LOWER(?)
+                LEFT JOIN RoomNameTbl rn ON rn.ObjID = o.ObjID
+                WHERE o.ZoneID = ?
+                  AND (LOWER(o.RoomName) LIKE LOWER(?) OR LOWER(rn.RoomName) LIKE LOWER(?))
                 ORDER BY o.ObjID
                 """,
-                (int(zone_id), f"%{clean}%"),
+                (int(zone_id), f"%{clean}%", f"%{clean}%"),
             ).fetchall()
 
         exact = self.conn.execute(
             """
-            SELECT o.ObjID, o.ZoneID, z.Name AS ZoneName, o.Name
+            SELECT DISTINCT o.ObjID, o.ZoneID, z.Name AS ZoneName, o.RoomName, o.RoomID
             FROM ObjectTbl o
             JOIN ZoneTbl z ON z.ZoneID = o.ZoneID
-            WHERE LOWER(o.Name) = LOWER(?)
+            LEFT JOIN RoomNameTbl rn ON rn.ObjID = o.ObjID
+            WHERE LOWER(o.RoomName) = LOWER(?) OR LOWER(rn.RoomName) = LOWER(?)
             ORDER BY o.ObjID
             """,
-            (clean,),
+            (clean, clean),
         ).fetchall()
         if exact:
             return exact
         return self.conn.execute(
             """
-            SELECT o.ObjID, o.ZoneID, z.Name AS ZoneName, o.Name
+            SELECT DISTINCT o.ObjID, o.ZoneID, z.Name AS ZoneName, o.RoomName, o.RoomID
             FROM ObjectTbl o
             JOIN ZoneTbl z ON z.ZoneID = o.ZoneID
-            WHERE LOWER(o.Name) LIKE LOWER(?)
+            LEFT JOIN RoomNameTbl rn ON rn.ObjID = o.ObjID
+            WHERE LOWER(o.RoomName) LIKE LOWER(?) OR LOWER(rn.RoomName) LIKE LOWER(?)
             ORDER BY o.ObjID
             """,
-            (f"%{clean}%",),
+            (f"%{clean}%", f"%{clean}%"),
         ).fetchall()
 
     def get_routing_graph(
         self, walk_only: bool = True
-    ) -> tuple[dict[int, dict], list[tuple[int, int, str, float]]]:
+    ) -> tuple[dict[int, dict], list[tuple[int, int, str, float, str]]]:
         room_rows = self.conn.execute(
-            "SELECT ObjID, ZoneID, Name, NoEnter, IsStub FROM ObjectTbl"
+            """
+            SELECT ObjID, ZoneID, RoomName, RoomID, NoEnter, IsStub,
+                   RoomCost, RoomType, RoomAlign
+            FROM ObjectTbl
+            """
         ).fetchall()
         rooms = {
             int(r["ObjID"]): {
                 "zone_id": int(r["ZoneID"]),
-                "name": str(r["Name"]),
+                "room_name": str(r["RoomName"]),
+                "room_id": str(r["RoomID"]),
                 "no_enter": bool(r["NoEnter"]),
                 "is_stub": bool(r["IsStub"]),
+                "room_cost": float(r["RoomCost"]),
+                "room_type": str(r["RoomType"]),
+                "room_align": str(r["RoomAlign"]),
             }
             for r in room_rows
         }
@@ -279,7 +759,7 @@ class MapDB:
         if walk_only:
             exit_rows = self.conn.execute(
                 """
-                SELECT FromID, ToID, Dir, Cost
+                SELECT FromID, ToID, Dir, ExitCost, ExitCommand
                 FROM ExitTbl
                 WHERE ToID IS NOT NULL AND LOWER(ExitType) = 'walk'
                 """
@@ -287,7 +767,7 @@ class MapDB:
         else:
             exit_rows = self.conn.execute(
                 """
-                SELECT FromID, ToID, Dir, Cost
+                SELECT FromID, ToID, Dir, ExitCost, ExitCommand
                 FROM ExitTbl
                 WHERE ToID IS NOT NULL
                 """
@@ -298,35 +778,12 @@ class MapDB:
                 int(e["FromID"]),
                 int(e["ToID"]),
                 str(e["Dir"]).strip().lower(),
-                float(e["Cost"]),
+                float(e["ExitCost"]),
+                str(e["ExitCommand"]).strip(),
             )
             for e in exit_rows
         ]
         return rooms, edges
-
-
-    def upsert_exit(
-        self,
-        from_id: int,
-        direction: str,
-        exit_type: str = "walk",
-        to_id: int | None = None,
-        cost: float = 1.0,
-    ) -> None:
-        clean_dir = direction.strip().lower()
-        clean_type = (exit_type or "walk").strip().lower()
-        self.conn.execute(
-            """
-            INSERT INTO ExitTbl (FromID, ToID, Dir, ExitType, Cost)
-            VALUES (?, ?, ?, ?, ?)
-            ON CONFLICT(FromID, Dir) DO UPDATE SET
-                ToID = COALESCE(excluded.ToID, ExitTbl.ToID),
-                ExitType = excluded.ExitType,
-                Cost = excluded.Cost
-            """,
-            (int(from_id), to_id, clean_dir, clean_type, float(cost)),
-        )
-        self.conn.commit()
 
     def get_rooms_on_level(
         self, z: int, zone_id: int | None = None
@@ -335,7 +792,9 @@ class MapDB:
             return self.conn.execute(
                 """
                 SELECT o.ObjID, o.ZoneID, z.Name AS ZoneName,
-                       o.Name, o.X, o.Y, o.Z, o.NoEnter, o.IsStub
+                       o.RoomName, o.RoomID, o.X, o.Y, o.Z,
+                       o.NoEnter, o.IsStub, o.RoomCost, o.RoomNote,
+                       o.RoomType, o.RoomAlign, o.RoomGraphic, o.RoomGraphicBorder
                 FROM ObjectTbl o
                 JOIN ZoneTbl z ON z.ZoneID = o.ZoneID
                 WHERE o.Z = ? AND o.ZoneID = ?
@@ -346,7 +805,9 @@ class MapDB:
         return self.conn.execute(
             """
             SELECT o.ObjID, o.ZoneID, z.Name AS ZoneName,
-                   o.Name, o.X, o.Y, o.Z, o.NoEnter, o.IsStub
+                   o.RoomName, o.RoomID, o.X, o.Y, o.Z,
+                   o.NoEnter, o.IsStub, o.RoomCost, o.RoomNote,
+                   o.RoomType, o.RoomAlign, o.RoomGraphic, o.RoomGraphicBorder
             FROM ObjectTbl o
             JOIN ZoneTbl z ON z.ZoneID = o.ZoneID
             WHERE o.Z = ?
@@ -361,7 +822,7 @@ class MapDB:
         placeholders = ",".join("?" for _ in room_ids)
         return self.conn.execute(
             f"""
-            SELECT ExitID, FromID, ToID, Dir, ExitType, Cost
+            SELECT ExitID, FromID, ToID, Dir, ExitCommand, ExitType, ExitCost
             FROM ExitTbl
             WHERE FromID IN ({placeholders})
             ORDER BY ExitID

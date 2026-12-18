@@ -28,21 +28,6 @@ _SAFE_UNARYOPS: dict[type[ast.unaryop], Callable[[Any], Any]] = {
     ast.USub: operator.neg,
 }
 
-
-def get_raw(self, name: str) -> Any:
-    """Return raw Python value for @var or %sysvar (raises KeyError if undefined)."""
-    if name.startswith("%"):
-        key = name[1:].lower()
-        sys_vars = {k.lower(): v for k, v in self.sys_vars_provider().items()}
-        if key in sys_vars:
-            return sys_vars[key]
-        raise KeyError(name)
-    var = self.resolve(name.lstrip("@"))
-    if var is None:
-        raise KeyError(f"@{name}")
-    return var.value
-
-
 def parse_typed_value(raw: str) -> Any:
     """Parse a raw string into int, float, bool, list, dict, or fallback str."""
     text = raw.strip()
@@ -119,6 +104,20 @@ class VariableManager:
         self.cleanup = Cleanup(self.variables_dir)
         if self.variables_dir is not None:
             self.load_all()
+
+    def get_raw(self, name: str) -> Any:
+        """Return raw Python value for @var or %sysvar (raises KeyError if undefined)."""
+        if name.startswith("%"):
+            key = name[1:].lower()
+            sys_vars = {k.lower(): v for k, v in self.sys_vars_provider().items()}
+            if key in sys_vars:
+                return sys_vars[key]
+            raise KeyError(name)
+        var = self.resolve(name.lstrip("@"))
+        if var is None:
+            raise KeyError(f"@{name}")
+        return var.value
+
 
     def _class_file(self, group: str) -> Path:
         assert self.variables_dir is not None

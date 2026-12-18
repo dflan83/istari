@@ -10,29 +10,30 @@ from PySide6.QtGui import (
     QPen,
 )
 from PySide6.QtWidgets import (
-    QCheckBox,
-    QMenu,
-    QMenuBar,
-    QComboBox,
-    QFormLayout,
-    QScrollArea,
-    QSpinBox,
     QAbstractButton,
+    QCheckBox,
+    QComboBox,
     QDialog,
     QDialogButtonBox,
+    QDoubleSpinBox,
     QFileDialog,
+    QFormLayout,
     QGraphicsScene,
     QGraphicsView,
     QHBoxLayout,
     QInputDialog,
     QLabel,
     QLineEdit,
+    QMenu,
     QMenuBar,
     QPushButton,
+    QScrollArea,
+    QSpinBox,
     QVBoxLayout,
     QWidget,
 )
 
+from src.classes.classes import parse_args
 from src.classes.mapdb import MapDB
 from src.classes.pathfinding import Pathfinder
 
@@ -194,9 +195,7 @@ class RoomEditPane(QWidget):
         super().__init__(parent)
         self.setObjectName("roomEditPane")
         self._obj_id: int | None = None
-        self.on_save: Callable[[int, int, str, int, int, int, int, int], None] = (
-            lambda *_args: None
-        )
+        self.on_save: Callable[..., None] = lambda *_args: None
         self.on_unlink_exit: Callable[[int], None] = lambda _exit_id: None
         self.on_delete_exit: Callable[[int], None] = lambda _exit_id: None
         self.on_cancel: Callable[[], None] = lambda: None
@@ -222,6 +221,10 @@ class RoomEditPane(QWidget):
         self.edit_name = QLineEdit(self)
         form.addRow("Name", self.edit_name)
 
+        self.edit_room_id = QLineEdit(self)
+        self.edit_room_id.setPlaceholderText("Optional landmark tag (e.g. bree_bank)")
+        form.addRow("RoomID", self.edit_room_id)
+
         self.combo_zone = QComboBox(self)
         form.addRow("Zone", self.combo_zone)
 
@@ -240,6 +243,29 @@ class RoomEditPane(QWidget):
         coord_row.addWidget(self.spin_z)
         form.addRow("Coords", coord_row)
 
+        meta_row = QHBoxLayout()
+        meta_row.setSpacing(6)
+        self.spin_cost = QDoubleSpinBox(self)
+        self.spin_cost.setRange(0.0, 99999.0)
+        self.spin_cost.setDecimals(1)
+        self.spin_cost.setSingleStep(1.0)
+        self.edit_type = QLineEdit(self)
+        self.edit_type.setPlaceholderText("shop, inn, bank...")
+        self.combo_align = QComboBox(self)
+        self.combo_align.setEditable(True)
+        self.combo_align.addItems(["neutral", "moral", "evil"])
+        meta_row.addWidget(QLabel("Cost:", self))
+        meta_row.addWidget(self.spin_cost)
+        meta_row.addWidget(QLabel("Type:", self))
+        meta_row.addWidget(self.edit_type)
+        meta_row.addWidget(QLabel("Align:", self))
+        meta_row.addWidget(self.combo_align)
+        form.addRow("Meta", meta_row)
+
+        self.edit_note = QLineEdit(self)
+        self.edit_note.setPlaceholderText("Optional room note...")
+        form.addRow("Note", self.edit_note)
+
         flag_row = QHBoxLayout()
         flag_row.setSpacing(12)
         self.chk_no_enter = QCheckBox("NoEnter", self)
@@ -254,7 +280,7 @@ class RoomEditPane(QWidget):
         outer.addWidget(QLabel("Exits", self))
         self.exits_scroll = QScrollArea(self)
         self.exits_scroll.setWidgetResizable(True)
-        self.exits_scroll.setMinimumHeight(140)
+        self.exits_scroll.setMinimumHeight(110)
         self.exits_container = QWidget()
         self.exits_container.setObjectName("exitsContainer")
         self.exits_layout = QVBoxLayout(self.exits_container)
@@ -282,14 +308,14 @@ class RoomEditPane(QWidget):
             }
             #roomEditPane QLabel { color: #C9D1D9; }
             #roomEditPane QLineEdit, #roomEditPane QComboBox,
-            #roomEditPane QSpinBox, #roomEditPane QScrollArea,
-            #roomEditPane #exitsContainer {
+            #roomEditPane QSpinBox, #roomEditPane QDoubleSpinBox,
+            #roomEditPane QScrollArea, #roomEditPane #exitsContainer {
                 background-color: #252A34;
                 color: #E6EDF3;
                 border: 1px solid #3A4150;
                 border-radius: 4px;
                 padding: 2px 6px;
-            }        
+            }
             #roomEditPane QCheckBox { color: #C9D1D9; }
             #roomEditPane QPushButton {
                 background-color: #252A34;
@@ -311,7 +337,8 @@ class RoomEditPane(QWidget):
         self._obj_id = int(room["ObjID"])
         self.lbl_title.setText(f"Room Properties — #{self._obj_id}")
         self.lbl_id.setText(f"ObjID: {self._obj_id}")
-        self.edit_name.setText(str(room["Name"]))
+        self.edit_name.setText(str(room["RoomName"]))
+        self.edit_room_id.setText(str(room["RoomID"] or ""))
 
         self.combo_zone.clear()
         selected_idx = 0
@@ -325,6 +352,10 @@ class RoomEditPane(QWidget):
         self.spin_x.setValue(int(room["X"]))
         self.spin_y.setValue(int(room["Y"]))
         self.spin_z.setValue(int(room["Z"]))
+        self.spin_cost.setValue(float(room["RoomCost"] or 0.0))
+        self.edit_type.setText(str(room["RoomType"] or ""))
+        self.combo_align.setCurrentText(str(room["RoomAlign"] or "neutral"))
+        self.edit_note.setText(str(room["RoomNote"] or ""))
         self.chk_no_enter.setChecked(bool(room["NoEnter"]))
         self.chk_is_stub.setChecked(bool(room["IsStub"]))
 
@@ -337,9 +368,12 @@ class RoomEditPane(QWidget):
             exit_id = int(ex["ExitID"])
             to_id = ex["ToID"]
             dest_text = f"#{int(to_id)}" if to_id is not None else "(unlinked)"
+            cmd_tag = f" [{ex['ExitCommand']}]" if ex["ExitCommand"] else ""
             row = QHBoxLayout()
             row.setContentsMargins(0, 0, 0, 0)
-            row.addWidget(QLabel(f"{ex['Dir']}  ->  {dest_text} ({ex['ExitType']})"))
+            row.addWidget(
+                QLabel(f"{ex['Dir']}{cmd_tag}  ->  {dest_text} ({ex['ExitType']})")
+            )
             row.addStretch(1)
             if to_id is not None:
                 btn_unlink = QPushButton("Unlink", self.exits_container)
@@ -373,6 +407,11 @@ class RoomEditPane(QWidget):
             self.spin_z.value(),
             1 if self.chk_no_enter.isChecked() else 0,
             1 if self.chk_is_stub.isChecked() else 0,
+            self.edit_room_id.text().strip(),
+            self.spin_cost.value(),
+            self.edit_note.text().strip(),
+            self.edit_type.text().strip(),
+            self.combo_align.currentText().strip() or "neutral",
         )
 
 class MapCanvas(QGraphicsView):
@@ -385,7 +424,7 @@ class MapCanvas(QGraphicsView):
         self.setScene(self._scene)
         self.setRenderHint(QPainter.RenderHint.Antialiasing)
         self.setBackgroundBrush(QBrush(QColor("#181A1F")))
-        self.can_edit: Callable[[], bool] = lambda: False        
+        self.can_edit: Callable[[], bool] = lambda: False
         self.snap_to_grid: Callable[[], bool] = lambda: True
         self.on_room_clicked: Callable[[int], None] = lambda _obj_id: None
         self.on_room_double_clicked: Callable[[int], None] = lambda _obj_id: None
@@ -432,7 +471,6 @@ class MapCanvas(QGraphicsView):
             return
         super().mouseMoveEvent(event)
 
-
     def mousePressEvent(self, event) -> None:
         if (
             event.button() == Qt.MouseButton.LeftButton
@@ -462,7 +500,6 @@ class MapCanvas(QGraphicsView):
                     event.accept()
                     return
         super().mousePressEvent(event)
-
 
     def mouseReleaseEvent(self, event) -> None:
         if (
@@ -526,7 +563,6 @@ class MapCanvas(QGraphicsView):
                 event.accept()
                 return
         super().contextMenuEvent(event)
-
     def render_level(
         self,
         rooms: list,
@@ -622,8 +658,9 @@ class MapCanvas(QGraphicsView):
                 brush,
             )
             rect_item.setData(0, obj_id)
+            tag_line = f" [{room['RoomID']}]" if room["RoomID"] else ""
             rect_item.setToolTip(
-                f"#{obj_id}: {room['Name']}\n{room['ZoneName']}"
+                f"#{obj_id}{tag_line}: {room['RoomName']}\n{room['ZoneName']}"
             )
             if is_active:
                 marker_r = 5.0
@@ -688,7 +725,6 @@ class AutoMapPanel(QWidget):
         self.act_options.triggered.connect(self.open_options)
 
         layout.addWidget(self.menu_bar)
-
         self.tool_bar = QWidget(self)
         self.tool_bar.setObjectName("mapToolBar")
         tool_layout = QHBoxLayout(self.tool_bar)
@@ -758,7 +794,7 @@ class AutoMapPanel(QWidget):
         self.room_editor.on_unlink_exit = self._unlink_room_exit
         self.room_editor.on_delete_exit = self._delete_room_exit
         self.room_editor.on_cancel = lambda: self.btn_room_edit.setChecked(False)
-        layout.addWidget(self.room_editor,1)
+        layout.addWidget(self.room_editor, 1)
 
     def walk_to(self, target: str, safe: bool = False) -> tuple[bool, str]:
         if self.map_db is None or self.active_room_id is None:
@@ -781,7 +817,6 @@ class AutoMapPanel(QWidget):
                 self.send_command(direction)
             return True, f"[SafeWalk] {result.message}"
 
-        # Fast #walk mode: jump player marker immediately to destination
         self._move_queue.clear()
         self._pending_reverse = None
         self._remaining_walk_steps = 0
@@ -800,7 +835,6 @@ class AutoMapPanel(QWidget):
             self._suppress_queue = False
 
         return True, f"[Walk] {result.message}"
-
 
     def set_location(self, obj_id: int) -> None:
         if self.map_db is None:
@@ -843,15 +877,33 @@ class AutoMapPanel(QWidget):
         z: int,
         no_enter: int,
         is_stub: int,
+        room_id: str = "",
+        room_cost: float = 0.0,
+        room_note: str = "",
+        room_type: str = "",
+        room_align: str = "neutral",
     ) -> None:
         if self.map_db is None:
             return
-        self.map_db.update_room(obj_id, zone_id, name, x, y, z, no_enter, is_stub)
+        self.map_db.update_room(
+            obj_id,
+            zone_id,
+            name,
+            x,
+            y,
+            z,
+            no_enter,
+            is_stub,
+            room_id=room_id,
+            room_cost=room_cost,
+            room_note=room_note,
+            room_type=room_type,
+            room_align=room_align,
+        )
         if obj_id == self.active_room_id:
             self.active_zone_id = zone_id
         self.render_map(center_on_active=False)
         self._load_room_editor(obj_id)
-
     def _unlink_room_exit(self, exit_id: int) -> None:
         if self.map_db is None:
             return
@@ -965,12 +1017,31 @@ class AutoMapPanel(QWidget):
         if self.map_db is not None:
             self.map_db.save()
 
+    def resolve_move_command(self, cmd: str) -> str:
+        """Translate virtual cardinal exits (e.g. 'n' -> 'enter') if configured."""
+        if self.map_db is None or self.active_room_id is None:
+            return cmd
+        canon = CANONICAL_DIRS.get(cmd.strip().lower())
+        if canon is None:
+            return cmd
+        ex = self.map_db.get_exit_by_dir(self.active_room_id, canon)
+        if ex is not None and ex["ExitCommand"]:
+            return str(ex["ExitCommand"])
+        return cmd
+
     def queue_command(self, cmd: str) -> None:
         if self._suppress_queue:
             return
-        canon = CANONICAL_DIRS.get(cmd.strip().lower())
+        low = cmd.strip().lower()
+        canon = CANONICAL_DIRS.get(low)
         if canon is not None:
             self._move_queue.append(canon)
+            return
+        if self.map_db is not None and self.active_room_id is not None:
+            for ex in self.map_db.get_exits_for_rooms([self.active_room_id]):
+                if ex["ExitCommand"] and str(ex["ExitCommand"]).strip().lower() == low:
+                    self._move_queue.append(str(ex["Dir"]).strip().lower())
+                    return
 
     def handle_output_line(self, plain_text: str) -> None:
         if not self._move_queue:
@@ -1060,7 +1131,7 @@ class AutoMapPanel(QWidget):
             self._remaining_walk_steps -= 1
         elif self._walk_path_ids:
             self._walk_path_ids.clear()
-        
+
         target_id = self.map_db.get_linked_exit_target(
             self.active_room_id, direction
         )
@@ -1081,6 +1152,9 @@ class AutoMapPanel(QWidget):
         prev_id = self.active_room_id
         prev_room = self.map_db.get_room(prev_id)
         if prev_room is None:
+            return None
+
+        if direction not in STEP_DELTAS:
             return None
 
         dx, dy, dz = STEP_DELTAS[direction]
@@ -1112,7 +1186,8 @@ class AutoMapPanel(QWidget):
             self.active_zone_id = zone_id
 
         self.map_db.upsert_exit(prev_id, direction, exit_type="walk", to_id=dest_id)
-        self._pending_reverse = (dest_id, REVERSE_DIRS[direction], prev_id)
+        if direction in REVERSE_DIRS:
+            self._pending_reverse = (dest_id, REVERSE_DIRS[direction], prev_id)
         self.active_room_id = dest_id
         if exits:
             self.record_exits(exits)
@@ -1141,3 +1216,301 @@ class AutoMapPanel(QWidget):
             path_room_ids=self._walk_path_ids,
         )
 
+    @staticmethod
+    def _parse_link_dir(raw_spec: str) -> tuple[str, str]:
+        spec = raw_spec.strip()
+        if ":" in spec:
+            left, right = spec.split(":", 1)
+            dir_key = CANONICAL_DIRS.get(left.strip().lower(), left.strip().lower())
+            return dir_key, right.strip()
+        canon = CANONICAL_DIRS.get(spec.lower())
+        if canon is not None:
+            return canon, ""
+        return spec.lower(), spec
+
+    def get_map_variables(self) -> dict[str, object]:
+        if self.map_db is None or self.active_room_id is None:
+            return {
+                "roomnum": 0,
+                "roomid": "",
+                "roomname": "",
+                "roomzone": "",
+                "roomcost": 0.0,
+                "roomweight": 0.0,
+                "roomnote": "",
+                "roomtype": "",
+                "roomalign": "neutral",
+                "roomexits": [],
+                "roomcoords": [],
+            }
+        room = self.map_db.get_room(self.active_room_id)
+        if room is None:
+            return {}
+        exits = self.map_db.get_exits_for_rooms([self.active_room_id])
+        exit_dirs = [str(e["Dir"]) for e in exits]
+        rcost = float(room["RoomCost"] or 0.0)
+        return {
+            "roomnum": int(room["ObjID"]),
+            "roomid": str(room["RoomID"] or ""),
+            "roomname": str(room["RoomName"] or ""),
+            "roomzone": str(room["ZoneName"] or ""),
+            "roomcost": rcost,
+            "roomweight": rcost,
+            "roomnote": str(room["RoomNote"] or ""),
+            "roomtype": str(room["RoomType"] or ""),
+            "roomalign": str(room["RoomAlign"] or "neutral"),
+            "roomexits": exit_dirs,
+            "roomcoords": [int(room["X"]), int(room["Y"]), int(room["Z"])],
+        }
+
+    def room_find(self, query: str) -> int:
+        if self.map_db is None:
+            return 0
+        pf = Pathfinder(self.map_db)
+        tid, _err = pf.resolve_target(query, active_zone_id=self.active_zone_id)
+        return tid or 0
+
+    def path_len(self, target: str) -> int:
+        if self.map_db is None or self.active_room_id is None:
+            return -1
+        pf = Pathfinder(self.map_db)
+        tid, _err = pf.resolve_target(target, active_zone_id=self.active_zone_id)
+        if tid is None:
+            return -1
+        res = pf.find_path(self.active_room_id, tid, walk_only=True)
+        if not res.ok or res.directions is None:
+            return -1
+        return len(res.directions)
+    def handle_command(self, line: str) -> tuple[bool, str]:
+        stripped = line.strip()
+        parts = stripped.split(None, 1)
+        cmd = parts[0].lower() if parts else ""
+        rest = parts[1].strip() if len(parts) > 1 else ""
+
+        map_cmds = {
+            "#delroom",
+            "#roomid",
+            "#roomzone",
+            "#roomname",
+            "#roomflag",
+            "#roomcost",
+            "#roomweight",
+            "#roomnote",
+            "#roomtype",
+            "#roomalign",
+            "#exitcost",
+            "#link",
+            "#unlink",
+        }
+        if cmd not in map_cmds:
+            return False, ""
+
+        if self.map_db is None or self.active_room_id is None:
+            return True, "[Map] No active map or current room."
+
+        cur_id = self.active_room_id
+        tokens = parse_args(rest)
+
+        if cmd == "#delroom":
+            target_id = cur_id
+            if tokens:
+                raw_id = tokens[0].lstrip("#")
+                if not raw_id.isdigit():
+                    return True, "[Map] Usage: #delroom [obj_id]"
+                target_id = int(raw_id)
+            neighbors = [
+                int(e["ToID"])
+                for e in self.map_db.get_exits_for_rooms([target_id])
+                if e["ToID"] is not None and int(e["ToID"]) != target_id
+            ]
+            if not self.map_db.delete_room(target_id):
+                return True, f"[Map] Room #{target_id} not found."
+            if target_id == cur_id:
+                next_id = neighbors[0] if neighbors else self.map_db.get_origin_room_id()
+                self.active_room_id = next_id
+                if next_id is not None:
+                    nr = self.map_db.get_room(next_id)
+                    if nr is not None:
+                        self.active_zone_id = int(nr["ZoneID"])
+            self.render_map()
+            return True, f"[Map] Deleted room #{target_id}."
+
+        if cmd == "#roomid":
+            if not tokens:
+                room = self.map_db.get_room(cur_id)
+                val = str(room["RoomID"]) if room is not None else ""
+                return True, f"[Map] Room #{cur_id} RoomID: '{val}'"
+            new_tag = tokens[0]
+            self.map_db.set_room_id(cur_id, new_tag)
+            self.render_map(center_on_active=False)
+            self._load_room_editor(cur_id)
+            return True, f"[Map] Room #{cur_id} RoomID set to '{new_tag}'."
+
+        if cmd == "#roomzone":
+            if not tokens:
+                room = self.map_db.get_room(cur_id)
+                val = str(room["ZoneName"]) if room is not None else ""
+                return True, f"[Map] Room #{cur_id} Zone: '{val}'"
+            zid = self.map_db.set_room_zone_name(cur_id, tokens[0])
+            self.active_zone_id = zid
+            self.render_map(center_on_active=False)
+            self._load_room_editor(cur_id)
+            return True, f"[Map] Room #{cur_id} moved to zone '{tokens[0]}'."
+
+        if cmd == "#roomname":
+            if not tokens:
+                room = self.map_db.get_room(cur_id)
+                val = str(room["RoomName"]) if room is not None else ""
+                return True, f"[Map] Room #{cur_id} Name: '{val}'"
+            self.map_db.set_room_name(cur_id, tokens[0])
+            self.render_map(center_on_active=False)
+            self._load_room_editor(cur_id)
+            return True, f"[Map] Room #{cur_id} name set to '{tokens[0]}'."
+
+        if cmd == "#roomflag":
+            if not tokens:
+                return True, "[Map] Usage: #roomflag {noenter|stub} [on|off]"
+            flag = tokens[0]
+            if len(tokens) >= 2:
+                enabled = tokens[1].lower() in ("1", "true", "on", "yes")
+            else:
+                room = self.map_db.get_room(cur_id)
+                col = "NoEnter" if flag.lower().startswith("no") else "IsStub"
+                enabled = not bool(room[col]) if room is not None else True
+            if not self.map_db.set_room_flag(cur_id, flag, enabled):
+                return True, f"[Map] Unknown flag '{flag}'. Use noenter or stub."
+            self.render_map(center_on_active=False)
+            self._load_room_editor(cur_id)
+            return True, f"[Map] Room #{cur_id} flag '{flag}' = {enabled}."
+
+        if cmd in ("#roomcost", "#roomweight"):
+            if not tokens:
+                room = self.map_db.get_room(cur_id)
+                val = float(room["RoomCost"]) if room is not None else 0.0
+                return True, f"[Map] Room #{cur_id} cost: {val}"
+            try:
+                cost = max(0.0, float(tokens[0]))
+            except ValueError:
+                return True, f"[Map] Usage: {cmd} {{number}}"
+            self.map_db.set_room_cost(cur_id, cost)
+            self._load_room_editor(cur_id)
+            return True, f"[Map] Room #{cur_id} cost set to {cost}."
+
+        if cmd == "#roomnote":
+            if not tokens:
+                room = self.map_db.get_room(cur_id)
+                val = str(room["RoomNote"]) if room is not None else ""
+                return True, f"[Map] Room #{cur_id} note: '{val}'"
+            self.map_db.set_room_note(cur_id, tokens[0])
+            self._load_room_editor(cur_id)
+            return True, f"[Map] Room #{cur_id} note updated."
+
+        if cmd == "#roomtype":
+            if not tokens:
+                room = self.map_db.get_room(cur_id)
+                val = str(room["RoomType"]) if room is not None else ""
+                return True, f"[Map] Room #{cur_id} type: '{val}'"
+            self.map_db.set_room_type(cur_id, tokens[0])
+            self._load_room_editor(cur_id)
+            return True, f"[Map] Room #{cur_id} type set to '{tokens[0]}'."
+
+        if cmd == "#roomalign":
+            if not tokens:
+                room = self.map_db.get_room(cur_id)
+                val = str(room["RoomAlign"]) if room is not None else "neutral"
+                return True, f"[Map] Room #{cur_id} align: '{val}'"
+            self.map_db.set_room_align(cur_id, tokens[0])
+            self._load_room_editor(cur_id)
+            return True, f"[Map] Room #{cur_id} align set to '{tokens[0]}'."
+
+        if cmd == "#exitcost":
+            if len(tokens) < 2:
+                return True, "[Map] Usage: #exitcost {dir} {cost}"
+            dir_key = CANONICAL_DIRS.get(tokens[0].lower(), tokens[0].lower())
+            try:
+                cost = max(0.0, float(tokens[1]))
+            except ValueError:
+                return True, "[Map] Exit cost must be a number."
+            if not self.map_db.set_exit_cost(cur_id, dir_key, cost):
+                return True, f"[Map] Exit '{dir_key}' not found in room #{cur_id}."
+            return True, f"[Map] Exit '{dir_key}' cost set to {cost}."
+
+        if cmd == "#unlink":
+            if not tokens:
+                return True, "[Map] Usage: #unlink {dir} [both]"
+            dir_key = CANONICAL_DIRS.get(tokens[0].lower(), tokens[0].lower())
+            both = len(tokens) >= 2 and tokens[1].lower() == "both"
+            target_id = self.map_db.get_linked_exit_target(cur_id, dir_key)
+            if not self.map_db.unlink_exit_dir(cur_id, dir_key):
+                return True, f"[Map] Exit '{dir_key}' not found in room #{cur_id}."
+            if both and target_id is not None and dir_key in REVERSE_DIRS:
+                self.map_db.unlink_exit_dir(target_id, REVERSE_DIRS[dir_key])
+            self.render_map(center_on_active=False)
+            self._load_room_editor(cur_id)
+            return True, f"[Map] Unlinked exit '{dir_key}' from room #{cur_id}."
+
+        if cmd == "#link":
+            if len(tokens) < 2:
+                return (
+                    True,
+                    "[Map] Usage: #link {dir[:cmd]} {target_id} [both] [rev_dir[:cmd]]",
+                )
+            dir_key, exit_cmd = self._parse_link_dir(tokens[0])
+            raw_target = tokens[1].lstrip("#")
+            if not raw_target.isdigit():
+                return True, "[Map] Target room must be a numeric ObjID."
+            target_id = int(raw_target)
+            both = len(tokens) >= 3 and tokens[2].lower() == "both"
+
+            target_room = self.map_db.get_room(target_id)
+            if target_room is None:
+                self.map_db.upsert_exit(
+                    cur_id,
+                    dir_key,
+                    exit_type="walk",
+                    to_id=None,
+                    command=exit_cmd,
+                    allow_clear_target=True,
+                )
+                self.render_map(center_on_active=False)
+                self._load_room_editor(cur_id)
+                note = " (skipped {both}: target does not exist yet)" if both else ""
+                return (
+                    True,
+                    f"[Map] Created floating exit '{dir_key}' -> #{target_id}{note}.",
+                )
+
+            self.map_db.upsert_exit(
+                cur_id,
+                dir_key,
+                exit_type="walk",
+                to_id=target_id,
+                command=exit_cmd,
+                allow_clear_target=True,
+            )
+
+            rev_note = ""
+            if both:
+                if len(tokens) >= 4:
+                    rev_dir, rev_cmd = self._parse_link_dir(tokens[3])
+                elif dir_key in REVERSE_DIRS:
+                    rev_dir, rev_cmd = REVERSE_DIRS[dir_key], ""
+                else:
+                    rev_dir, rev_cmd = "", ""
+
+                if rev_dir:
+                    self.map_db.upsert_exit(
+                        target_id,
+                        rev_dir,
+                        exit_type="walk",
+                        to_id=cur_id,
+                        command=rev_cmd,
+                        allow_clear_target=True,
+                    )
+                    rev_note = f" <-> '{rev_dir}'"
+
+            self.render_map(center_on_active=False)
+            self._load_room_editor(cur_id)
+            return True, f"[Map] Linked '{dir_key}' -> #{target_id}{rev_note}."
+
+        return False, ""
