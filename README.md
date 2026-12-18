@@ -1,12 +1,14 @@
 # Istari MUD Client
 
-A modern, Python-based MUD client inspired by CMUD, featuring a fast scripting engine, SQLite-backed automapper, MXP support, and customizable themes.
+A modern, Python-based MUD client inspired by CMUD, featuring a fast scripting engine, SQLite-backed automapper, `rustworkx` pathfinding, MXP support, and customizable themes.
 
 ---
 ## Map Updates and Client GUI
 
 ![Istari Client Screenshot](assets/screenshots/map_updates_12_17_26.png)
+
 ## Help Menu
+
 ![Istari Client Screenshot](assets/screenshots/timers_update.png)
 
 ## Project Structure
@@ -14,32 +16,38 @@ A modern, Python-based MUD client inspired by CMUD, featuring a fast scripting e
 ```text
 istari/
 ├── src/
-│   ├── main.py              # Application entry point, main window, terminal, status & paperdoll HUD
+│   ├── main.py              # Application entry point, main window, terminal, and clickable help rendering
 │   └── classes/
 │       ├── alias.py         # Alias manager and aliases.istar persistence
-│       ├── ansi.py          # ANSI color parser and raw scrollback buffer handling
-│       ├── automap.py       # AutoMapPanel, MapCanvas graphics rendering, and movement queue
+│       ├── ansi.py          # ANSI color parser and theme-aware SGR formatting
+│       ├── automap.py       # AutoMapPanel controller, MXP room sync, and #slowwalk/#stop queue
 │       ├── classes.py       # ClassManager, nested class hierarchy, and active class scoping
 │       ├── cleanup.py       # Maintenance utilities and empty class/folder pruning
 │       ├── cmdparser.py     # Command parser, control flow (#if/#loop/#forall/#while), and depth context
 │       ├── expr.py          # Safe cached AST expression evaluator and built-in functions
+│       ├── help_registry.py # Self-documenting command/variable registry and clickable #help formatter
 │       ├── history.py       # Command input history manager
-│       ├── mapdb.py         # SQLite (.dbi) map schema, room/zone queries, and custom styling
-│       ├── mxp.py           # MXP tag parser, dynamic gauges, and clickable links/submenus
-│       ├── pathfinding.py   # Weighted graph pathfinding and speedwalk engine
+│       ├── map_canvas.py    # QGraphicsScene/View map canvas, room/exit rendering, and path highlights
+│       ├── map_commands.py  # Map CLI commands (#teleport, #link, #roomid, #roomcost, etc.) and % vars
+│       ├── map_constants.py # Canonical directions, reverse mappings, step deltas, and map constants
+│       ├── map_widgets.py   # MapOptionsDialog, ModeToggle, and RoomEditPane inspector
+│       ├── mapdb.py         # SQLite (.dbi) map schema, RoomNameTbl, commit revision tracking, and queries
+│       ├── mxp.py           # MXP tag parser and clickable links/submenus
+│       ├── pathfinding.py   # Cached rustworkx DiGraph Dijkstra pathfinder (with heapq fallback)
 │       ├── telnet.py        # Asynchronous Telnet state machine and socket client
 │       ├── theme.py         # Light/Dark Theme definitions and high-contrast echo styling
+│       ├── timers.py        # Monotonic QTimer scheduler and timers.istar persistence
 │       ├── trigger.py       # Trigger pattern matching and triggers.istar persistence
 │       └── variables.py     # Typed variable store (@var) and variables.istar persistence
 ├── muds/
 │   └── <mud_name>/          # Per-MUD isolated profile directory
 │       ├── mud.cfg          # Connection settings, theme choice, and optional auto-login character
 │       ├── classes.istar    # Persisted class tree and enabled states
-│       ├── aliases.istar    # Class-scoped aliases
-│       ├── triggers.istar   # Class-scoped triggers
-│       ├── variables.istar  # Class-scoped typed variables
-│       ├── timers.istar     # Class-scoped timers (planned)
-│       └── <mud_name>.dbi   # SQLite automapper database
+│       ├── aliases/         # Class-scoped aliases.istar files
+│       ├── triggers/        # Class-scoped triggers.istar files
+│       ├── variables/       # Class-scoped variables.istar files
+│       ├── timers/          # Class-scoped timers.istar files
+│       └── map/             # SQLite (.dbi) automapper database
 ├── tests/                   # Pytest unit and integration test suites
 └── README.md
 ```
@@ -48,43 +56,41 @@ istari/
 
 ## Features
 
-### Terminal & Output
-* **Raw ANSI Ring Buffer:** Scrollback backed by `collections.deque` (`ansi.py`) with full export support via `File -> Save Buffer` or `#savebuffer` (`.ans`, `.txt`, and `.html`).
-* **Smart Command Echo & Themes:** Configurable command echo toggle and local `#echo` command that respects password prompts. Includes Light and Dark themes (`theme.py`) with distinct high-contrast `echo` styling.
-* **Expandable Multi-Line Script Box:** Single-line input bar with an expandable multi-line editor (double-click toggle button, `Ctrl+Enter` to run, `Esc` to collapse) that shares `#prioritize` class tinting.
-* **Command History:** Up/down arrow recall (`history.py`) supporting up to 100 recent commands.
-* **MXP Support & Clickable Links:** Parses MXP tags (`mxp.py`) for interactive links and context submenus (e.g., `go <target>`, `look <target>`), with a toggle in Settings to disable link processing when not needed.
-* **Status & Paperdoll Panel:** Lower-right HUD pairing dynamic MXP/variable gauges (such as HP and EP) with a translucent armour durability paperdoll.
+### Terminal, Help & Output
+* **Clickable In-Terminal Help (`help_registry.py`):** Two-tier `#help` and `#help {topic}` command documentation (also accessible via `☰ -> Command Help`) with clickable command and `Related:` links that work even when MXP links are disabled.
+* **Terminal Controls & Themes:** `#clear` to wipe the scrollback buffer, `#exit` for clean session shutdown, local `#echo`, and Light/Dark themes (`theme.py`) with high-contrast `echo` styling.
+* **Command History:** Up/down arrow recall (`history.py`) supporting up to 100 recent commands while skipping password prompts.
+* **MXP Support & Clickable Links:** Parses MXP tags (`mxp.py`) for interactive links and context submenus (e.g., `go <target>`, `look <target>`), with a toggle in `Options...`.
 
 ### Profiles & Connections
 * **Per-MUD Profiles:** Profiles stored under `muds/<mud_name>/mud.cfg` isolating map databases, scripts, and settings.
 * **Connection Commands:** Quick switching via `#con {mud_name}`, `#con {host} {port}`, `#con`, and `#dis` (`telnet.py`) without leaking background socket threads.
 * **Session-Only Auto-Login:** Optional character auto-login configured in `mud.cfg` that prompts for passwords at connect time and holds them strictly in volatile memory.
-
 ### Scripting Engine
-Istari features a CMUD-style command parser (`cmdparser.py`) with quiet nested execution—interactive top-level commands confirm changes, while scripts, triggers, and loops execute silently unless `#echo` is called.
+Istari features a CMUD-style command parser (`cmdparser.py`) with quiet nested execution—interactive top-level commands confirm changes, while scripts, triggers, timers, and loops execute silently unless `#echo` is called.
 
-* **Classes & Targeting (`classes.py`, `cleanup.py`):**
-  * `#class {name} {open|close|enable|disable}`, `#t+`, `#t-`, `#unclass`, `#delclass` — Group, toggle, and prune nested script classes (`/` or `|` separators).
-  * `#prioritize {class_name}` / `#deprioritize` — Lock newly created script items to a specific class with visual input-bar tinting.
-* **Aliases & Triggers (`alias.py`, `trigger.py`):**
-  * Braced argument matching (`%1`, `%2`, `%-1`, `%0`) and regex/wildcard trigger patterns persisted to `aliases.istar` and `triggers.istar`.
+* **Classes (`classes.py`, `cleanup.py`):**
+  * `#class {path} [1|0|enable|disable|remove]`, `#t+`, `#t-`, `#unclass`, `#delclass` — Group, toggle, and prune nested script classes (`/` or `|` separators).
+* **Aliases, Triggers & Timers (`alias.py`, `trigger.py`, `timers.py`):**
+  * `#alias` / `#unalias` — Braced argument matching (`%1`..`%9`, `%0`) and one-shot aliases persisted to `aliases.istar`.
+  * `#trigger` / `#temp` / `#untrigger` — Wildcard (`*`, `?`, `%d`, `%n`, `%w`, `%a`, `%s`, `%x`) and regex pattern triggers with `case`, `verbatim`, `regex`, `prompt`, `notrig`, and `disable` options.
+  * `#timer` / `#untimer` / `#tickon` / `#tickoff` — Monotonic multi-timer scheduler (0.1s minimum interval, up to 200 timers) with `pause`, `resume`, `reset`, one-shot mode, and `timers.istar` persistence.
 * **Typed Variables & Collections (`variables.py`):**
   * `#var {name} {value} [class]` / `#unvar {name}` — Native Python `str`, `int`, `float`, `bool`, `list`, and `dict` values persisted in `variables.istar` with `@var` expansion and indexing (`@list[0]`, `@dict[key]`).
   * `#add {var} {amount}` / `#math {var} {expr}` — Numeric and expression-based updates.
   * `#additem {list} {val}` / `#delitem {list} {val}` — List manipulation helpers.
-  * Read-only `%` system variables and built-in utility functions (`%random`, string, list, dict, and math helpers).
+  * Read-only `%` system and map variables (`%roomnum`, `%roomid`, `%roomname`, `%roomzone`, `%roomexits`, `%roomcoords`, `%roomcost`, `%host`, `%port`, `%profile`) and map functions (`%roomfind()`, `%pathlen()`).
 * **Branching & Loops (`expr.py`, `cmdparser.py`):**
   * `#if {condition} {true_cmds} [{false_cmds}]` — Cached safe AST-evaluated conditional branching.
-  * `#loop {start,end} {cmds}` / `#loop {count} {cmds}` — Indexed iteration.
-  * `#forall {list_or_dict} {cmds}` — Collection iteration.
+  * `#loop {start} {end} {cmds}` — Inclusive indexed iteration (`%i`).
+  * `#forall {list_or_dict} {cmds}` — Collection iteration (`%i`).
   * `#while {condition} {cmds}` — Conditional loops with iteration and recursion safety guards.
 
 ### Automapper & Navigation
-* **SQLite Map Storage (`mapdb.py`):** Portable `.dbi` per-MUD map databases supporting per-room custom fills, borders, styles, and centered room icons.
-* **Hybrid Exit Rendering (`automap.py`):** Standard two-way lines, unlinked exit stubs, and tinted directional arrows for one-way exits.
-* **Special Exits:** Map custom commands (`enter`, `climb`, `portal`, etc.) to virtual cardinal directions per room for seamless movement and rendering.
-* **Speedwalking (`pathfinding.py`):** Weighted graph pathfinding and fast traversal across mapped zones.
+* **SQLite Map Storage (`mapdb.py`):** Portable `.dbi` per-MUD map databases with `ObjectTbl.RoomID`, `RoomNameTbl` alternate room names, room/exit traversal costs, flags (`noenter`, `stub`), and visual overrides.
+* **Interactive Map Canvas & Room Editor (`map_canvas.py`, `map_widgets.py`):** Follow/Create modes, grid snap, Z-level tracking, click-to-edit room inspector, and path highlighting.
+* **Map & Link Commands (`map_commands.py`):** `#teleport`, `#link` (including floating stubs, `{both}`, and virtual cardinal mappings like `{n:enter}`), `#unlink`, `#delroom`, `#roomid`, `#roomzone`, `#roomname`, `#roomflag`, `#roomcost`, `#roomnote`, `#roomtype`, `#roomalign`, and `#exitcost`.
+* **`rustworkx` Pathfinding & Paced Walking (`pathfinding.py`, `automap.py`):** Revision-cached `rustworkx.PyDiGraph` Dijkstra routing (with automatic `heapq` fallback), supporting `#walk`, `#safewalk`, MXP-synchronized `#slowwalk` (with race-free mid-route retargeting), and `#stop`.
 
 ---
 
@@ -92,34 +98,46 @@ Istari features a CMUD-style command parser (`cmdparser.py`) with quiet nested e
 
 | Command | Description |
 | :--- | :--- |
-| `#con {mud_name}` | Connect using `muds/<mud_name>/mud.cfg` |
-| `#con {host} {port}` | Connect directly to a host and port |
+| `#con [mud_name \| host port]` | Connect via profile, host/port, or reconnect active session |
 | `#dis` | Disconnect from the active MUD |
+| `#help [topic]` | Show clickable command/variable index or detailed topic help |
 | `#echo {text}` | Print local feedback to the terminal |
-| `#savebuffer {file}` | Export scrollback buffer (`.ans`, `.txt`, `.html`) |
-| `#class {name} {action}` | Manage script classes (`open`, `close`, `enable`, `disable`) |
-| `#prioritize {class}` | Route new aliases/triggers/vars to `{class}` |
-| `#deprioritize` | Reset new script creation to default scope |
+| `#clear` | Clear the terminal output buffer |
+| `#exit` | Disconnect and close Istari |
+| `#class {path} [action]` | Manage nested script classes (`1`, `0`, `enable`, `disable`, `remove`) |
+| `#t+ {class}` / `#t- {class}` | Enable or disable a script class |
 | `#alias {name} {cmds}` | Create or update an alias |
-| `#trigger {pat} {cmds}` | Create or update a trigger |
+| `#trigger {pat} {cmds}` | Create or update a trigger (`#temp` for one-shot) |
+| `#timer {name} {cmds} {sec}` | Schedule a repeating/one-shot timer (`pause`, `resume`, `reset`) |
+| `#tickoff` / `#tickon` | Globally pause or resume all timers |
 | `#var {name} {val}` | Set a typed variable (`@name`) |
 | `#math {var} {expr}` | Evaluate an expression and store in `@var` |
 | `#if {cond} {cmds}` | Execute commands conditionally |
-| `#loop {range} {cmds}` | Repeat commands over a count or range |
-| `#forall {items} {cmds}` | Iterate over a list or dictionary |
+| `#loop {start} {end} {cmds}` | Repeat commands over an integer range (`%i`) |
+| `#forall {items} {cmds}` | Iterate over a list, dict, or string (`%i`) |
 | `#while {cond} {cmds}` | Loop while a condition evaluates true |
+| `#walk {target}` | Instant pathfind and speedwalk to room ID, tag, or name |
+| `#slowwalk {target}` | MXP-paced room-by-room speedwalk |
+| `#stop` | Cancel an active `#slowwalk` or queued speedwalk |
+| `#teleport {target}` | Sync active map position without sending MUD commands |
+| `#link {dir[:cmd]} {id}` | Link an exit (supports `[both]` and virtual cardinal commands) |
 
 ---
 
 ## Roadmap
 
-* [x] Core Telnet/ANSI terminal with `.ans` / `.txt` / `.html` scrollback export
+* [x] Core Telnet/ANSI terminal with `#clear`, `#exit`, and theme-aware styling
 * [x] Per-MUD configuration profiles (`mud.cfg`) and volatile-memory auto-login
-* [x] Class-scoped aliases, triggers, and typed variables (`variables.istar`)
-* [x] Safe AST expression evaluator (`#math`, `#if`, `#loop`, `#forall`, `#while`) and built-in functions
-* [x] Interactive vs. scripted echo depth handling and theme `echo` colors
-* [x] Clickable MXP links and context submenus
-* [ ] Timers (`timers.istar`) managed via `ClassManager`
-* [ ] Alternate room names (`RoomNameTbl`), `ObjectTbl.RoomID`, and CMUD `.dbm` map importer
+* [x] Class-scoped aliases, triggers, typed variables (`variables.istar`), and timers (`timers.istar`)
+* [x] Safe AST expression evaluator (`#math`, `#if`, `#loop`, `#forall`, `#while`)
+* [x] Clickable MXP links/submenus and clickable `#help` command registry
+* [x] Modular automapper with `RoomNameTbl`, `ObjectTbl.RoomID`, `#link`, and `rustworkx` cached pathfinding
+* [x] MXP-synchronized `#slowwalk` with mid-route retargeting and `#stop`
+* [ ] `#path` commands (`#path`, `#path run`, `#path reverse`, etc.)
+* [ ] `#link` `{new}` / `{new:Zone Name}` fog-of-war stub spawning and Offline Automapper Stub Mode
+* [ ] CMUD `.dbm` map importer
+* [ ] `#prioritize` / `#deprioritize`, expandable multi-line script box, and raw ANSI `#savebuffer` export
 * [ ] **Spellbook** — Split-pane viewer/editor for classes, aliases, triggers, timers, and variables
 * [ ] **Atlas** — Lazy-loaded Zone/Room tree browser
+* [ ] Lower-right status & armour durability paperdoll HUD
+
