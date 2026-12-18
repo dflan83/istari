@@ -110,6 +110,48 @@ HELP_ENTRIES: tuple[HelpEntry, ...] = (
         related=("alias",),
     ),
     HelpEntry(
+        name="timer",
+        category="Scripting",
+        syntax="#timer [{name} [{command} {seconds}] [class] [oneshot]]  |  #timer {name} {pause|resume|reset}",
+        summary="List, inspect, create, or control a repeating or one-shot timer.",
+        details=(
+            "Runs {command} every {seconds} (supports decimals down to 0.1s; up to 200 timers).\n"
+            "Persists in timers.istar under its class (unless marked oneshot).\n"
+            "  #timer                                 List all timers and remaining time.\n"
+            "  #timer {name}                          Inspect timer {name}.\n"
+            "  #timer {name} {pause|resume|reset}     Pause, resume, or reset a timer.\n"
+            "  #timer {keepalive} {look} {60}         Run 'look' every 60 seconds.\n"
+            "  #timer {heal} {cast cure} {2.5} {combat} Schedule in 'combat' class.\n"
+            "  #timer {warn} {#echo {Ready!}} {10} {always} {1} One-shot timer."
+        ),
+        related=("untimer", "tickoff", "tickon", "alias", "class"),
+    ),
+    HelpEntry(
+        name="untimer",
+        category="Scripting",
+        syntax="#untimer {name}",
+        summary="Stop and remove an existing timer.",
+        details="Cancels the named timer and removes it from timers.istar.",
+        related=("timer", "class"),
+    ),
+    HelpEntry(
+        name="tickoff",
+        category="Scripting",
+        syntax="#tickoff",
+        summary="Globally pause all active timers without resetting their countdowns.",
+        details="Freezes all timers in place until #tickon is issued.",
+        related=("tickon", "timer", "untimer"),
+    ),
+    HelpEntry(
+        name="tickon",
+        category="Scripting",
+        syntax="#tickon",
+        summary="Resume all timers after a global #tickoff pause.",
+        details="Resumes every enabled timer from its remaining countdown.",
+        related=("tickoff", "timer", "untimer"),
+    ),
+
+    HelpEntry(
         name="trigger",
         category="Scripting",
         syntax="#trigger [{pattern} {command} [class] [options]]",

@@ -2,7 +2,7 @@ from pathlib import Path
 import sys
 import configparser
 import json
-from PySide6.QtCore import Qt, QUrl, Signal
+from PySide6.QtCore import Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import (
     QActionGroup,
     QColor,
@@ -43,6 +43,7 @@ from src.classes.cmdparser import CmdParser
 from src.classes.history import HistoryLineEdit
 from src.classes.telnet import MudThread
 from src.classes.theme import DARK_SLATE, THEMES, Theme
+from src.classes.timers import TimerManager
 from src.classes.trigger import TriggerManager
 from src.classes.variables import VariableManager
 
@@ -265,14 +266,31 @@ class MudClient(QMainWindow):
             classes=self.classes,
             triggers=self.triggers,
             variables=self.variables,
+            timers=self.timers,
             connect_handler=self.handle_connect,
             disconnect_handler=self.handle_disconnect,
             clear_handler=self.clearOutput,
             exit_handler=self.close,
         )
+        self._scheduler_timer = QTimer(self)
+        self._scheduler_timer.setInterval(50)
+        self._scheduler_timer.timeout.connect(self._on_scheduler_tick)
+        self._scheduler_timer.start()        
         self.ansi = AnsiParser(self.theme)
         self._local_echo = True
         self.initUI()
+
+    def _on_scheduler_tick(self):
+        if not hasattr(self, "timers") or self.timers is None:
+            return
+        for body in self.timers.tick():
+            _, feedback, to_send = self.cmd_parser.parse(
+                body, True, interactive=False
+            )
+            if feedback:
+                self._echoLine(feedback, self.theme.echo)
+            for cmd in to_send:
+                self.commandEntered.emit(cmd)
 
     def _echoHelp(self, raw_cmd: str = "#help"):
         hm = self.cmd_parser.help_manager
@@ -523,6 +541,9 @@ class MudClient(QMainWindow):
         variables_dir = (
             aliases_dir.parent / "variables" if aliases_dir is not None else None
         )
+        timers_dir = (
+            aliases_dir.parent / "timers" if aliases_dir is not None else None
+        )
         self.classes = ClassManager(state_file=state_file)
         self.aliases = AliasManager(aliases_dir=aliases_dir, classes=self.classes)
         self.triggers = TriggerManager(
@@ -532,6 +553,9 @@ class MudClient(QMainWindow):
             variables_dir=variables_dir,
             classes=self.classes,
             sys_vars_provider=self._system_variables,
+        )
+        self.timers = TimerManager(
+            timers_dir=timers_dir, classes=self.classes
         )
         self.classes.register_item_hooks(
             on_unclass=self.aliases.unclass_group,
@@ -545,11 +569,16 @@ class MudClient(QMainWindow):
             on_unclass=self.variables.unclass_group,
             on_delclass=self.variables.delete_group,
         )
+        self.classes.register_item_hooks(
+            on_unclass=self.timers.unclass_group,
+            on_delclass=self.timers.delete_group,
+        )
         if hasattr(self, "cmd_parser"):
             self.cmd_parser.classes = self.classes
             self.cmd_parser.aliases = self.aliases
             self.cmd_parser.triggers = self.triggers
             self.cmd_parser.variables = self.variables
+            self.cmd_parser.timers = self.timers
 
     def is_connected(self) -> bool:
         return self.mud_thread is not None and self.mud_thread.isRunning()
