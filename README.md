@@ -3,6 +3,9 @@
 A modern, Python-based MUD client inspired by CMUD, featuring a fast scripting engine, SQLite-backed automapper, MXP support, and customizable themes.
 
 ---
+## Map Updates and Client GUI
+
+![Istari Client Screenshot](assets/screenshots/map_updates_12_17_26.png)
 
 ## Project Structure
 
