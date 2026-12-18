@@ -11,6 +11,51 @@ A modern, Python-based MUD client inspired by CMUD, featuring a fast scripting e
 
 ![Istari Client Screenshot](assets/screenshots/timers_update.png)
 
+## Installation & Usage
+
+### Prerequisites
+* **Python 3.10+**
+* **PySide6** (Qt 6 GUI framework)
+* **rustworkx** (optional, recommended for fast Dijkstra pathfinding; falls back to `heapq` if omitted)
+
+### Setup
+1. **Clone the repository and create a virtual environment:**
+   ```bash
+   git clone https://github.com/dflan83/istari.git
+   cd istari
+   python3 -m venv .venv
+   ```
+
+2. **Activate the virtual environment:**
+   * **Linux / macOS:**
+     ```bash
+     source .venv/bin/activate
+     ```
+   * **Windows (Git Bash / MINGW64):**
+     ```bash
+     source .venv/Scripts/activate
+     ```
+
+3. **Install dependencies:**
+   ```bash
+   python -m pip install PySide6 rustworkx
+   ```
+
+### Running Istari
+* **Launch directly into a saved MUD profile (`muds/<mud_name>/mud.cfg`):**
+  ```bash
+  python3 src/main.py t2t
+  ```
+* **Connect directly to a host and port:**
+  ```bash
+  python3 src/main.py t2tmud.org 9999
+  ```
+* **Open disconnected and connect from the command line (`#con {mud_name}`):**
+  ```bash
+  python3 src/main.py
+  ```
+
+
 ## Project Structure
 
 ```text
