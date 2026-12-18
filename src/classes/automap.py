@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QMenuBar,
     QPushButton,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -97,11 +98,18 @@ class AutoMapPanel(QWidget):
         self.btn_room_edit = QPushButton("Room Edit", self.tool_bar)
         self.btn_room_edit.setCheckable(True)
 
+        self.lbl_location = QLabel("Zone: —  Room: —", self.tool_bar)
+        self.lbl_location.setObjectName("mapLocationLabel")
+        self.lbl_location.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
+        )
+
         tool_layout.addWidget(self.btn_mode)
         tool_layout.addWidget(self.btn_grid_snap)
         tool_layout.addWidget(self.lbl_z_level)
         tool_layout.addWidget(self.btn_room_edit)
-        tool_layout.addStretch(1)
+        tool_layout.addWidget(self.lbl_location, 1)
+
 
         self.tool_bar.setStyleSheet(
             """
@@ -128,6 +136,11 @@ class AutoMapPanel(QWidget):
                 border-radius: 4px;
                 padding: 3px 8px;
             }
+            #mapLocationLabel {
+                color: #C9D1D9;
+                padding-left: 6px;
+            }
+
             """
         )
         layout.addWidget(self.tool_bar)
@@ -615,14 +628,24 @@ class AutoMapPanel(QWidget):
 
     def render_map(self, center_on_active: bool = True) -> None:
         if self.map_db is None or self.active_room_id is None:
+            self.lbl_location.setText("Zone: —  Room: —")
+            self.lbl_location.setToolTip("")
             self.canvas.render_level([], [], None)
             return
         active_room = self.map_db.get_room(self.active_room_id)
         if active_room is None:
+            self.lbl_location.setText("Zone: —  Room: —")
+            self.lbl_location.setToolTip("")
             self.canvas.render_level([], [], None)
             return
         z = int(active_room["Z"])
         self.lbl_z_level.setText(f"Z: {z}")
+        if not self._slowwalk_steps:
+            zone_name = str(active_room["ZoneName"] or "—")
+            room_name = str(active_room["RoomName"] or "—")
+            loc_text = f"Zone: {zone_name} | Room: {room_name}"
+            self.lbl_location.setText(loc_text)
+            self.lbl_location.setToolTip(f"{loc_text} (#{self.active_room_id})")
         zone_id = int(active_room["ZoneID"])
         rooms = self.map_db.get_rooms_on_level(z, zone_id=zone_id)
         exits = self.map_db.get_exits_for_rooms([int(r["ObjID"]) for r in rooms])
@@ -633,6 +656,7 @@ class AutoMapPanel(QWidget):
             center_on_active=center_on_active,
             path_room_ids=self._walk_path_ids,
         )
+
 
     def get_map_variables(self) -> dict[str, object]:
         return self.commands.get_map_variables()
