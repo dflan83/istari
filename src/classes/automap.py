@@ -189,26 +189,38 @@ class AutoMapPanel(QWidget):
         if target_id is None:
             return False, err
 
-        result = pf.find_path(self.active_room_id, target_id, walk_only=True)
+        in_flight_room = (
+            self._slowwalk_expected_room
+            if (slow and self._slowwalk_expected_room is not None and self._move_queue)
+            else None
+        )
+        start_id = in_flight_room if in_flight_room is not None else self.active_room_id
+
+        result = pf.find_path(start_id, target_id, walk_only=True)
         if not result.ok or result.directions is None:
             return False, result.message
 
         self.cancel_slowwalk(clear_highlight=False)
 
         if slow:
-            self._move_queue.clear()
             self._remaining_walk_steps = 0
             room_ids = result.room_ids or []
             self._walk_path_ids = set(room_ids)
-            if not result.directions:
-                self.render_map()
-                return True, f"[SlowWalk] {result.message}"
+            if in_flight_room is not None:
+                self._walk_path_ids.add(self.active_room_id)
             for idx, move_cmd in enumerate(result.directions):
                 next_id = room_ids[idx + 1] if idx + 1 < len(room_ids) else target_id
                 self._slowwalk_steps.append((move_cmd, next_id))
             self.render_map()
+            if in_flight_room is not None:
+                self._slowwalk_expected_room = in_flight_room
+                return True, f"[SlowWalk] Rerouting via #{in_flight_room}: {result.message}"
+            if not result.directions:
+                return True, f"[SlowWalk] {result.message}"
+            self._move_queue.clear()
             self._dispatch_next_slowwalk_step()
             return True, f"[SlowWalk] {result.message}"
+
 
         if safe:
             self._walk_path_ids = set(result.room_ids or [])
