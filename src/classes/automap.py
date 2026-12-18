@@ -51,7 +51,10 @@ class AutoMapPanel(QWidget):
         self._suppress_queue: bool = False
         self._walk_path_ids: set[int] = set()
         self._remaining_walk_steps: int = 0
+        self._slowwalk_steps: deque[tuple[str, int]] = deque()
+        self._slowwalk_expected_room: int | None = None
         self.commands = MapCommandHandler(self)
+
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -147,7 +150,37 @@ class AutoMapPanel(QWidget):
         self.room_editor.on_cancel = lambda: self.btn_room_edit.setChecked(False)
         layout.addWidget(self.room_editor, 1)
 
-    def walk_to(self, target: str, safe: bool = False) -> tuple[bool, str]:
+    def cancel_slowwalk(self, clear_highlight: bool = True) -> bool:
+        was_active = bool(self._slowwalk_steps) or self._slowwalk_expected_room is not None
+        self._slowwalk_steps.clear()
+        self._slowwalk_expected_room = None
+        if clear_highlight and self._walk_path_ids:
+            self._walk_path_ids.clear()
+            self.render_map(center_on_active=False)
+        return was_active
+
+    def stop_walk(self) -> tuple[bool, str]:
+        had_slowwalk = self.cancel_slowwalk(clear_highlight=True)
+        had_remaining = self._remaining_walk_steps > 0
+        self._remaining_walk_steps = 0
+        if self._walk_path_ids:
+            self._walk_path_ids.clear()
+            self.render_map(center_on_active=False)
+        if had_slowwalk or had_remaining:
+            return True, "[Walk] Stopped active speedwalk."
+        return False, "[Walk] No active speedwalk to stop."
+
+    def _dispatch_next_slowwalk_step(self) -> None:
+        if not self._slowwalk_steps:
+            self._slowwalk_expected_room = None
+            return
+        move_cmd, expected_id = self._slowwalk_steps.popleft()
+        self._slowwalk_expected_room = expected_id
+        self.send_command(move_cmd)
+
+    def walk_to(
+        self, target: str, safe: bool = False, slow: bool = False
+    ) -> tuple[bool, str]:
         if self.map_db is None or self.active_room_id is None:
             return False, "No active map or current room."
 
@@ -159,6 +192,23 @@ class AutoMapPanel(QWidget):
         result = pf.find_path(self.active_room_id, target_id, walk_only=True)
         if not result.ok or result.directions is None:
             return False, result.message
+
+        self.cancel_slowwalk(clear_highlight=False)
+
+        if slow:
+            self._move_queue.clear()
+            self._remaining_walk_steps = 0
+            room_ids = result.room_ids or []
+            self._walk_path_ids = set(room_ids)
+            if not result.directions:
+                self.render_map()
+                return True, f"[SlowWalk] {result.message}"
+            for idx, move_cmd in enumerate(result.directions):
+                next_id = room_ids[idx + 1] if idx + 1 < len(room_ids) else target_id
+                self._slowwalk_steps.append((move_cmd, next_id))
+            self.render_map()
+            self._dispatch_next_slowwalk_step()
+            return True, f"[SlowWalk] {result.message}"
 
         if safe:
             self._walk_path_ids = set(result.room_ids or [])
@@ -185,12 +235,15 @@ class AutoMapPanel(QWidget):
             self._suppress_queue = False
 
         return True, f"[Walk] {result.message}"
+
+
     def set_location(self, obj_id: int) -> None:
         if self.map_db is None:
             return
         room = self.map_db.get_room(obj_id)
         if room is None:
             return
+        self.cancel_slowwalk(clear_highlight=False)
         self._move_queue.clear()
         self._remaining_walk_steps = 0
         self._walk_path_ids.clear()
@@ -401,6 +454,8 @@ class AutoMapPanel(QWidget):
                 self._remaining_walk_steps = 0
                 self._walk_path_ids.clear()
                 self.render_map()
+            if self._slowwalk_expected_room is not None or self._slowwalk_steps:
+                self.cancel_slowwalk(clear_highlight=True)
 
     def record_exits(self, exits: dict[str, str], force: bool = False) -> None:
         walk_exits: set[str] = set()
@@ -482,6 +537,17 @@ class AutoMapPanel(QWidget):
                 self.record_exits(exits)
             else:
                 self.render_map()
+
+            if self._slowwalk_expected_room is not None:
+                if target_id != self._slowwalk_expected_room:
+                    self.cancel_slowwalk(clear_highlight=True)
+                elif self._slowwalk_steps:
+                    self._dispatch_next_slowwalk_step()
+                else:
+                    self._slowwalk_expected_room = None
+                    self._walk_path_ids.clear()
+                    self.render_map(center_on_active=False)
+
             return self.active_room_id
 
         if not self.btn_mode.isChecked():
