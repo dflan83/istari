@@ -15,6 +15,13 @@ class HelpEntry:
     aliases: tuple[str, ...] = ()
     related: tuple[str, ...] = ()
 
+@dataclass(frozen=True)
+class HelpLink:
+    start: int
+    end: int
+    command: str
+    hint: str
+
 
 HELP_ENTRIES: tuple[HelpEntry, ...] = (
     # --- Connection & System ---
@@ -369,6 +376,81 @@ class HelpManager:
         for alias in entry.aliases:
             self._index[alias.lower()] = entry
             self._index[alias.lstrip("#%").lower()] = entry
+
+    def format_overview_rich(self) -> tuple[str, list[HelpLink]]:
+        grouped: dict[str, list[HelpEntry]] = {cat: [] for cat in _CATEGORY_ORDER}
+        for entry in self._entries:
+            grouped.setdefault(entry.category, []).append(entry)
+
+        lines: list[str] = ["[Istari Help]"]
+        links: list[HelpLink] = []
+        offset = len(lines[0])
+
+        for cat, items in grouped.items():
+            if not items:
+                continue
+            header = f"\n\n{cat}:"
+            lines.append(header)
+            offset += len(header)
+            for item in items:
+                label = self._display_name(item.name)
+                prefix = "\n  "
+                padded = f"{label:<13} {item.summary}"
+                start = offset + len(prefix)
+                end = start + len(label)
+                links.append(
+                    HelpLink(
+                        start=start,
+                        end=end,
+                        command=f"#help {item.name}",
+                        hint=f"#help {item.name}",
+                    )
+                )
+                lines.append(prefix + padded)
+                offset += len(prefix) + len(padded)
+
+        footer = "\n\nClick any command above or type #help <topic> for syntax and examples."
+        lines.append(footer)
+        return "".join(lines), links
+
+    def format_topic_rich(self, raw_topic: str) -> tuple[str, list[HelpLink]]:
+        key = raw_topic.strip().lower()
+        entry = self._index.get(key) or self._index.get(key.lstrip("#%"))
+        if entry is None:
+            return self.format_topic(raw_topic), []
+
+        title = self._display_name(entry.name)
+        parts: list[str] = [
+            f"[Help: {title}] ({entry.category})\n",
+            f"Syntax:  {entry.syntax}\n",
+        ]
+        if entry.aliases:
+            alias_str = ", ".join(self._display_name(a) for a in entry.aliases)
+            parts.append(f"Aliases: {alias_str}\n")
+        parts.append(f"\n{entry.details}")
+
+        text = "".join(parts)
+        links: list[HelpLink] = []
+        if entry.related:
+            text += "\n\nRelated: "
+            for idx, rel in enumerate(entry.related):
+                if idx > 0:
+                    text += ", "
+                rel_entry = self._index.get(rel.lower()) or self._index.get(rel.lstrip("#%").lower())
+                label = self._display_name(rel_entry.name) if rel_entry else self._display_name(rel)
+                target = rel_entry.name if rel_entry else rel
+                start = len(text)
+                text += label
+                links.append(
+                    HelpLink(
+                        start=start,
+                        end=len(text),
+                        command=f"#help {target}",
+                        hint=f"#help {target}",
+                    )
+                )
+        return text, links
+
 
     @staticmethod
     def _display_name(name: str) -> str:
