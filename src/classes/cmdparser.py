@@ -4,6 +4,7 @@ from typing import Any
 from src.classes.alias import AliasManager, _split_top_level as split_commands
 from src.classes.classes import ClassManager, parse_args
 from src.classes.expr import ExprError, ExprEvaluator
+from src.classes.timers import TimerManager
 from src.classes.trigger import TriggerManager
 from src.classes.variables import VariableManager, format_typed_value
 from src.classes.help_registry import HelpManager
@@ -11,6 +12,7 @@ from src.classes.help_registry import HelpManager
 _DEFER_EXPANSION_PREFIXES = (
     "#alias ",
     "#trigger ",
+    "#timer",
     "#trig ",
     "#tr ",
     "#temp ",
@@ -34,6 +36,7 @@ class CmdParser:
         classes: ClassManager | None = None,
         triggers: TriggerManager | None = None,
         variables: VariableManager | None = None,
+        timers: TimerManager | None = None,
         walk_handler=None,
         map_handler=None,
         stop_handler=None,
@@ -49,6 +52,7 @@ class CmdParser:
         self.aliases = aliases
         self.classes = classes
         self.triggers = triggers
+        self.timers = timers
         self.variables = variables
         self.walk_handler = walk_handler
         self.map_handler = map_handler
@@ -168,7 +172,7 @@ class CmdParser:
         if lower == "#echo" or lower.startswith("#echo "):
             rest = stripped[5:].strip()
             tokens = parse_args(rest)
-            return (tokens if len(tokens) == 1 else rest), []
+            return (tokens[0] if len(tokens) == 1 else rest), []
 
         if self.clear_handler is not None and (
             lower == "#clear" or lower.startswith("#clear ")
@@ -259,6 +263,13 @@ class CmdParser:
 
         if self.variables is not None:
             handled, feedback = self.variables.handle_command(
+                stripped, interactive=interactive
+            )
+            if handled:
+                return feedback, []
+
+        if self.timers is not None:
+            handled, feedback = self.timers.handle_command(
                 stripped, interactive=interactive
             )
             if handled:
