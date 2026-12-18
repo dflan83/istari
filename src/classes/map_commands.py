@@ -1,0 +1,340 @@
+from __future__ import annotations
+from typing import TYPE_CHECKING
+
+from src.classes.classes import parse_args
+from src.classes.map_constants import CANONICAL_DIRS, REVERSE_DIRS
+from src.classes.pathfinding import Pathfinder
+
+if TYPE_CHECKING:
+    from src.classes.automap import AutoMapPanel
+
+MAP_COMMANDS = frozenset(
+    {
+        "#teleport",
+        "#delroom",
+        "#roomid",
+        "#roomzone",
+        "#roomname",
+        "#roomflag",
+        "#roomcost",
+        "#roomweight",
+        "#roomnote",
+        "#roomtype",
+        "#roomalign",
+        "#exitcost",
+        "#link",
+        "#unlink",
+    }
+)
+
+
+class MapCommandHandler:
+    def __init__(self, panel: AutoMapPanel):
+        self.panel = panel
+
+    @staticmethod
+    def parse_link_dir(raw_spec: str) -> tuple[str, str]:
+        spec = raw_spec.strip()
+        if ":" in spec:
+            left, right = spec.split(":", 1)
+            dir_key = CANONICAL_DIRS.get(left.strip().lower(), left.strip().lower())
+            return dir_key, right.strip()
+        canon = CANONICAL_DIRS.get(spec.lower())
+        if canon is not None:
+            return canon, ""
+        return spec.lower(), spec
+
+    def get_map_variables(self) -> dict[str, object]:
+        db = self.panel.map_db
+        cur_id = self.panel.active_room_id
+        if db is None or cur_id is None:
+            return {
+                "roomnum": 0,
+                "roomid": "",
+                "roomname": "",
+                "roomzone": "",
+                "roomcost": 0.0,
+                "roomweight": 0.0,
+                "roomnote": "",
+                "roomtype": "",
+                "roomalign": "neutral",
+                "roomexits": [],
+                "roomcoords": [],
+            }
+        room = db.get_room(cur_id)
+        if room is None:
+            return {}
+        exits = db.get_exits_for_rooms([cur_id])
+        exit_dirs = [str(e["Dir"]) for e in exits]
+        rcost = float(room["RoomCost"] or 0.0)
+        return {
+            "roomnum": int(room["ObjID"]),
+            "roomid": str(room["RoomID"] or ""),
+            "roomname": str(room["RoomName"] or ""),
+            "roomzone": str(room["ZoneName"] or ""),
+            "roomcost": rcost,
+            "roomweight": rcost,
+            "roomnote": str(room["RoomNote"] or ""),
+            "roomtype": str(room["RoomType"] or ""),
+            "roomalign": str(room["RoomAlign"] or "neutral"),
+            "roomexits": exit_dirs,
+            "roomcoords": [int(room["X"]), int(room["Y"]), int(room["Z"])],
+        }
+
+    def room_find(self, query: str) -> int:
+        db = self.panel.map_db
+        if db is None:
+            return 0
+        pf = Pathfinder(db)
+        tid, _err = pf.resolve_target(query, active_zone_id=self.panel.active_zone_id)
+        return tid or 0
+
+    def path_len(self, target: str) -> int:
+        db = self.panel.map_db
+        cur_id = self.panel.active_room_id
+        if db is None or cur_id is None:
+            return -1
+        pf = Pathfinder(db)
+        tid, _err = pf.resolve_target(target, active_zone_id=self.panel.active_zone_id)
+        if tid is None:
+            return -1
+        res = pf.find_path(cur_id, tid, walk_only=True)
+        if not res.ok or res.directions is None:
+            return -1
+        return len(res.directions)
+
+    def handle_command(self, line: str) -> tuple[bool, str]:
+        stripped = line.strip()
+        parts = stripped.split(None, 1)
+        cmd = parts[0].lower() if parts else ""
+        rest = parts[1].strip() if len(parts) > 1 else ""
+
+        if cmd not in MAP_COMMANDS:
+            return False, ""
+
+        db = self.panel.map_db
+        if db is None:
+            return True, "[Map] No active map."
+
+        tokens = parse_args(rest)
+
+        if cmd == "#teleport":
+            if not tokens:
+                return True, "[Map] Usage: #teleport {room_id | room_tag | room_name}"
+            pf = Pathfinder(db)
+            target_id, err = pf.resolve_target(
+                tokens[0], active_zone_id=self.panel.active_zone_id
+            )
+            if target_id is None:
+                return True, f"[Map] {err}"
+            self.panel.set_location(target_id)
+            room = db.get_room(target_id)
+            name = str(room["RoomName"]) if room is not None else ""
+            return True, f"[Map] Location set to #{target_id} ({name})."
+
+        cur_id = self.panel.active_room_id
+        if cur_id is None:
+            return True, "[Map] No active current room."
+
+        if cmd == "#delroom":
+            target_id = cur_id
+            if tokens:
+                raw_id = tokens[0].lstrip("#")
+                if not raw_id.isdigit():
+                    return True, "[Map] Usage: #delroom [obj_id]"
+                target_id = int(raw_id)
+            neighbors = [
+                int(e["ToID"])
+                for e in db.get_exits_for_rooms([target_id])
+                if e["ToID"] is not None and int(e["ToID"]) != target_id
+            ]
+            if not db.delete_room(target_id):
+                return True, f"[Map] Room #{target_id} not found."
+            if target_id == cur_id:
+                next_id = neighbors[0] if neighbors else db.get_origin_room_id()
+                self.panel.active_room_id = next_id
+                if next_id is not None:
+                    nr = db.get_room(next_id)
+                    if nr is not None:
+                        self.panel.active_zone_id = int(nr["ZoneID"])
+            self.panel.render_map()
+            return True, f"[Map] Deleted room #{target_id}."
+
+        if cmd == "#roomid":
+            if not tokens:
+                room = db.get_room(cur_id)
+                val = str(room["RoomID"]) if room is not None else ""
+                return True, f"[Map] Room #{cur_id} RoomID: '{val}'"
+            new_tag = tokens[0]
+            db.set_room_id(cur_id, new_tag)
+            self.panel.render_map(center_on_active=False)
+            self.panel._load_room_editor(cur_id)
+            return True, f"[Map] Room #{cur_id} RoomID set to '{new_tag}'."
+
+        if cmd == "#roomzone":
+            if not tokens:
+                room = db.get_room(cur_id)
+                val = str(room["ZoneName"]) if room is not None else ""
+                return True, f"[Map] Room #{cur_id} Zone: '{val}'"
+            zid = db.set_room_zone_name(cur_id, tokens[0])
+            self.panel.active_zone_id = zid
+            self.panel.render_map(center_on_active=False)
+            self.panel._load_room_editor(cur_id)
+            return True, f"[Map] Room #{cur_id} moved to zone '{tokens[0]}'."
+        if cmd == "#roomname":
+            if not tokens:
+                room = db.get_room(cur_id)
+                val = str(room["RoomName"]) if room is not None else ""
+                return True, f"[Map] Room #{cur_id} Name: '{val}'"
+            db.set_room_name(cur_id, tokens[0])
+            self.panel.render_map(center_on_active=False)
+            self.panel._load_room_editor(cur_id)
+            return True, f"[Map] Room #{cur_id} name set to '{tokens[0]}'."
+
+        if cmd == "#roomflag":
+            if not tokens:
+                return True, "[Map] Usage: #roomflag {noenter|stub} [on|off]"
+            flag = tokens[0]
+            if len(tokens) >= 2:
+                enabled = tokens[1].lower() in ("1", "true", "on", "yes")
+            else:
+                room = db.get_room(cur_id)
+                col = "NoEnter" if flag.lower().startswith("no") else "IsStub"
+                enabled = not bool(room[col]) if room is not None else True
+            if not db.set_room_flag(cur_id, flag, enabled):
+                return True, f"[Map] Unknown flag '{flag}'. Use noenter or stub."
+            self.panel.render_map(center_on_active=False)
+            self.panel._load_room_editor(cur_id)
+            return True, f"[Map] Room #{cur_id} flag '{flag}' = {enabled}."
+
+        if cmd in ("#roomcost", "#roomweight"):
+            if not tokens:
+                room = db.get_room(cur_id)
+                val = float(room["RoomCost"]) if room is not None else 0.0
+                return True, f"[Map] Room #{cur_id} cost: {val}"
+            try:
+                cost = max(0.0, float(tokens[0]))
+            except ValueError:
+                return True, f"[Map] Usage: {cmd} {{number}}"
+            db.set_room_cost(cur_id, cost)
+            self.panel._load_room_editor(cur_id)
+            return True, f"[Map] Room #{cur_id} cost set to {cost}."
+
+        if cmd == "#roomnote":
+            if not tokens:
+                room = db.get_room(cur_id)
+                val = str(room["RoomNote"]) if room is not None else ""
+                return True, f"[Map] Room #{cur_id} note: '{val}'"
+            db.set_room_note(cur_id, tokens[0])
+            self.panel._load_room_editor(cur_id)
+            return True, f"[Map] Room #{cur_id} note updated."
+
+        if cmd == "#roomtype":
+            if not tokens:
+                room = db.get_room(cur_id)
+                val = str(room["RoomType"]) if room is not None else ""
+                return True, f"[Map] Room #{cur_id} type: '{val}'"
+            db.set_room_type(cur_id, tokens[0])
+            self.panel._load_room_editor(cur_id)
+            return True, f"[Map] Room #{cur_id} type set to '{tokens[0]}'."
+
+        if cmd == "#roomalign":
+            if not tokens:
+                room = db.get_room(cur_id)
+                val = str(room["RoomAlign"]) if room is not None else "neutral"
+                return True, f"[Map] Room #{cur_id} align: '{val}'"
+            db.set_room_align(cur_id, tokens[0])
+            self.panel._load_room_editor(cur_id)
+            return True, f"[Map] Room #{cur_id} align set to '{tokens[0]}'."
+
+        if cmd == "#exitcost":
+            if len(tokens) < 2:
+                return True, "[Map] Usage: #exitcost {dir} {cost}"
+            dir_key = CANONICAL_DIRS.get(tokens[0].lower(), tokens[0].lower())
+            try:
+                cost = max(0.0, float(tokens[1]))
+            except ValueError:
+                return True, "[Map] Exit cost must be a number."
+            if not db.set_exit_cost(cur_id, dir_key, cost):
+                return True, f"[Map] Exit '{dir_key}' not found in room #{cur_id}."
+            return True, f"[Map] Exit '{dir_key}' cost set to {cost}."
+
+        if cmd == "#unlink":
+            if not tokens:
+                return True, "[Map] Usage: #unlink {dir} [both]"
+            dir_key = CANONICAL_DIRS.get(tokens[0].lower(), tokens[0].lower())
+            both = len(tokens) >= 2 and tokens[1].lower() == "both"
+            target_id = db.get_linked_exit_target(cur_id, dir_key)
+            if not db.unlink_exit_dir(cur_id, dir_key):
+                return True, f"[Map] Exit '{dir_key}' not found in room #{cur_id}."
+            if both and target_id is not None and dir_key in REVERSE_DIRS:
+                db.unlink_exit_dir(target_id, REVERSE_DIRS[dir_key])
+            self.panel.render_map(center_on_active=False)
+            self.panel._load_room_editor(cur_id)
+            return True, f"[Map] Unlinked exit '{dir_key}' from room #{cur_id}."
+
+        if cmd == "#link":
+            if len(tokens) < 2:
+                return (
+                    True,
+                    "[Map] Usage: #link {dir[:cmd]} {target_id} [both] [rev_dir[:cmd]]",
+                )
+            dir_key, exit_cmd = self.parse_link_dir(tokens[0])
+            raw_target = tokens[1].lstrip("#")
+            if not raw_target.isdigit():
+                return True, "[Map] Target room must be a numeric ObjID."
+            target_id = int(raw_target)
+            both = len(tokens) >= 3 and tokens[2].lower() == "both"
+
+            target_room = db.get_room(target_id)
+            if target_room is None:
+                db.upsert_exit(
+                    cur_id,
+                    dir_key,
+                    exit_type="walk",
+                    to_id=None,
+                    command=exit_cmd,
+                    allow_clear_target=True,
+                )
+                self.panel.render_map(center_on_active=False)
+                self.panel._load_room_editor(cur_id)
+                note = " (skipped {both}: target does not exist yet)" if both else ""
+                return (
+                    True,
+                    f"[Map] Created floating exit '{dir_key}' -> #{target_id}{note}.",
+                )
+
+            db.upsert_exit(
+                cur_id,
+                dir_key,
+                exit_type="walk",
+                to_id=target_id,
+                command=exit_cmd,
+                allow_clear_target=True,
+            )
+
+            rev_note = ""
+            if both:
+                if len(tokens) >= 4:
+                    rev_dir, rev_cmd = self.parse_link_dir(tokens[3])
+                elif dir_key in REVERSE_DIRS:
+                    rev_dir, rev_cmd = REVERSE_DIRS[dir_key], ""
+                else:
+                    rev_dir, rev_cmd = "", ""
+
+                if rev_dir:
+                    db.upsert_exit(
+                        target_id,
+                        rev_dir,
+                        exit_type="walk",
+                        to_id=cur_id,
+                        command=rev_cmd,
+                        allow_clear_target=True,
+                    )
+                    rev_note = f" <-> '{rev_dir}'"
+
+            self.panel.render_map(center_on_active=False)
+            self.panel._load_room_editor(cur_id)
+            return True, f"[Map] Linked '{dir_key}' -> #{target_id}{rev_note}."
+
+        return False, ""
