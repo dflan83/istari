@@ -395,8 +395,13 @@ class MudClient(QMainWindow):
         self.autoMapPanel.send_command = self.commandEntered.emit
         self.commandEntered.connect(self.autoMapPanel.queue_command)
         self.cmd_parser.walk_handler = self.autoMapPanel.walk_to
+        self.cmd_parser.map_handler = self.autoMapPanel.handle_command
+        self.cmd_parser.move_translator = self.autoMapPanel.resolve_move_command
+        self.cmd_parser.room_find_fn = self.autoMapPanel.room_find
+        self.cmd_parser.path_len_fn = self.autoMapPanel.path_len
         self.autoMapPanel.setVisible(False)
         self.autoMapPanel.apply_theme(self.theme)
+
 
         bodyLayout = QHBoxLayout()
         bodyLayout.setContentsMargins(0, 0, 0, 0)
@@ -415,28 +420,34 @@ class MudClient(QMainWindow):
         self.setCentralWidget(container)
         self.setStyleSheet(self.theme.stylesheet())
         self._update_window_title()
+
     def _system_variables(self) -> dict[str, object]:
-        zone_name = ""
-        if (
-            hasattr(self, "autoMapPanel")
-            and self.autoMapPanel.map_db is not None
-            and self.autoMapPanel.active_room_id is not None
-        ):
-            room = self.autoMapPanel.map_db.get_room(self.autoMapPanel.active_room_id)
-            if room is not None:
-                zone_name = str(room["ZoneName"])
-        return {
+        data: dict[str, object] = {
             "room": self.room_short,
-            "roomzone": zone_name,
-            "roomid": (
-                self.autoMapPanel.active_room_id or 0
-                if hasattr(self, "autoMapPanel")
-                else 0
-            ),
             "host": self.host,
             "port": self.port,
             "profile": self.profile_name or "",
         }
+        if hasattr(self, "autoMapPanel"):
+            data.update(self.autoMapPanel.get_map_variables())
+        else:
+            data.update(
+                {
+                    "roomnum": 0,
+                    "roomid": "",
+                    "roomname": self.room_short,
+                    "roomzone": "",
+                    "roomcost": 0.0,
+                    "roomweight": 0.0,
+                    "roomnote": "",
+                    "roomtype": "",
+                    "roomalign": "neutral",
+                    "roomexits": [],
+                    "roomcoords": [],
+                }
+            )
+        return data
+
 
     def _load_script_managers(self, aliases_dir: Path | None):
         state_file = (
