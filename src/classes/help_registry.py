@@ -67,6 +67,14 @@ HELP_ENTRIES: tuple[HelpEntry, ...] = (
         related=("if", "var"),
     ),
     HelpEntry(
+        name="exit",
+        category="System",
+        syntax="#exit",
+        summary="Disconnect and close the Istari client window.",
+        details="Cleanly closes any active MUD connection and exits the application.",
+        related=("dis", "clear"),
+    ),    
+    HelpEntry(
         name="help",
         category="System",
         syntax="#help [topic]",
@@ -300,6 +308,29 @@ HELP_ENTRIES: tuple[HelpEntry, ...] = (
         details="Like #walk, but advances one room at a time as room updates arrive.",
         related=("walk", "teleport"),
     ),
+    HelpEntry(
+        name="slowwalk",
+        category="Navigation",
+        syntax="#slowwalk {room_id | room_tag | room_name}",
+        summary="Paced speedwalk that sends one move at a time after each MXP room update.",
+        details=(
+            "Computes the shortest path and sends one step at a time, waiting for\n"
+            "each incoming MXP room update before sending the next direction.\n"
+            "Automatically aborts if a move fails or arrives in an unexpected room."
+        ),
+        related=("walk", "safewalk", "teleport"),
+    ),
+    HelpEntry(
+        name="stop",
+        category="Navigation",
+        syntax="#stop",
+        summary="Cancel an active #slowwalk or queued speedwalk immediately.",
+        details=(
+            "Clears any remaining #slowwalk steps, pending movement queue entries,\n"
+            "and path highlights on the automap."
+        ),
+        related=("slowwalk", "walk", "safewalk"),
+    ),    
     HelpEntry(
         name="roomalign",
         category="Automapper",

@@ -268,6 +268,7 @@ class MudClient(QMainWindow):
             connect_handler=self.handle_connect,
             disconnect_handler=self.handle_disconnect,
             clear_handler=self.clearOutput,
+            exit_handler=self.close,
         )
         self.ansi = AnsiParser(self.theme)
         self._local_echo = True
@@ -457,6 +458,7 @@ class MudClient(QMainWindow):
         self.autoMapPanel.send_command = self.commandEntered.emit
         self.commandEntered.connect(self.autoMapPanel.queue_command)
         self.cmd_parser.walk_handler = self.autoMapPanel.walk_to
+        self.cmd_parser.stop_handler = self.autoMapPanel.stop_walk
         self.cmd_parser.map_handler = self.autoMapPanel.handle_command
         self.cmd_parser.move_translator = self.autoMapPanel.resolve_move_command
         self.cmd_parser.room_find_fn = self.autoMapPanel.room_find
