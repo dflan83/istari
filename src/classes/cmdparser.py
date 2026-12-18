@@ -6,6 +6,7 @@ from src.classes.classes import ClassManager, parse_args
 from src.classes.expr import ExprError, ExprEvaluator
 from src.classes.trigger import TriggerManager
 from src.classes.variables import VariableManager, format_typed_value
+from src.classes.help_registry import HelpManager
 
 _DEFER_EXPANSION_PREFIXES = (
     "#alias ",
@@ -40,6 +41,8 @@ class CmdParser:
         path_len_fn=None,
         connect_handler=None,
         disconnect_handler=None,
+        clear_handler=None,
+        help_manager: HelpManager | None = None,
     ):
         self.aliases = aliases
         self.classes = classes
@@ -52,7 +55,10 @@ class CmdParser:
         self.path_len_fn = path_len_fn
         self.connect_handler = connect_handler
         self.disconnect_handler = disconnect_handler
+        self.clear_handler = clear_handler
+        self.help_manager = help_manager or HelpManager()
         self.expr = ExprEvaluator(self._lookup_var)
+
 
     def _lookup_var(self, name: str) -> Any:
         if self.variables is None:
@@ -158,7 +164,19 @@ class CmdParser:
         if lower == "#echo" or lower.startswith("#echo "):
             rest = stripped[5:].strip()
             tokens = parse_args(rest)
-            return (tokens[0] if len(tokens) == 1 else rest), []
+            return (tokens if len(tokens) == 1 else rest), []
+
+        if self.clear_handler is not None and (
+            lower == "#clear" or lower.startswith("#clear ")
+        ):
+            self.clear_handler()
+            return "", []
+
+        if self.help_manager is not None and (
+            lower == "#help" or lower.startswith("#help ")
+        ):
+            _ok, feedback = self.help_manager.handle_command(stripped)
+            return (feedback if interactive else ""), []
 
         if lower == "#if" or lower.startswith("#if "):
             return self._handle_if(stripped[3:].strip(), depth, locals_map)

@@ -259,6 +259,7 @@ class MudClient(QMainWindow):
             variables=self.variables,
             connect_handler=self.handle_connect,
             disconnect_handler=self.handle_disconnect,
+            clear_handler=self.clearOutput,
         )
         self.ansi = AnsiParser(self.theme)
         self._local_echo = True
@@ -305,6 +306,9 @@ class MudClient(QMainWindow):
         mainMenu.addSeparator()
         optionsAction = mainMenu.addAction("Options...")
         optionsAction.triggered.connect(self.openOptions)
+
+        helpAction = mainMenu.addAction("Command Help")
+        helpAction.triggered.connect(self.showCommandHelp)
 
         self.menuButton.setMenu(mainMenu)
 
@@ -613,6 +617,12 @@ class MudClient(QMainWindow):
         self.setStyleSheet(theme.stylesheet())
         self.autoMapPanel.apply_theme(theme)
 
+    def showCommandHelp(self):
+        if self.cmd_parser.help_manager is not None:
+            self._echoLine(
+                self.cmd_parser.help_manager.format_overview(), self.theme.echo
+            )
+
     def openOptions(self):
         dialog = OptionsDialog(
             self.clear_on_send, self.buffer_lines, self.mxp_links_enabled, self
@@ -755,6 +765,9 @@ class MudClient(QMainWindow):
             cursor.insertText(chunk, fmt)
         self.textEdit.setTextCursor(cursor)
         self.textEdit.ensureCursorVisible()
+
+    def clearOutput(self):
+        self.textEdit.clear()
 
     def _echoLine(self, text: str, color_hex: str):
         cursor = self.textEdit.textCursor()

@@ -1,0 +1,435 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from src.classes.classes import parse_args
+
+
+@dataclass(frozen=True)
+class HelpEntry:
+    name: str
+    category: str
+    syntax: str
+    summary: str
+    details: str
+    aliases: tuple[str, ...] = ()
+    related: tuple[str, ...] = ()
+
+
+HELP_ENTRIES: tuple[HelpEntry, ...] = (
+    # --- Connection & System ---
+    HelpEntry(
+        name="clear",
+        category="System",
+        syntax="#clear",
+        summary="Clear all text from the terminal output window.",
+        details="Wipes the visible terminal scrollback buffer in the main output pane.",
+        related=("echo", "help"),
+    ),    
+    HelpEntry(
+        name="con",
+        category="Connection",
+        syntax="#con [mud_name | host port]",
+        summary="Connect using the active profile, a named MUD profile, or host/port.",
+        details=(
+            "Connects to a MUD server.\n"
+            "  #con               Reconnect using current host and port.\n"
+            "  #con {mud_name}    Load muds/<mud_name>/mud.cfg and connect.\n"
+            "  #con {host} {port} Connect directly to a host and port."
+        ),
+        related=("dis",),
+    ),
+    HelpEntry(
+        name="dis",
+        category="Connection",
+        syntax="#dis",
+        summary="Disconnect from the current MUD session.",
+        details="Closes the active socket thread and resets login state.",
+        related=("con",),
+    ),
+    HelpEntry(
+        name="echo",
+        category="System",
+        syntax="#echo {text}",
+        summary="Print a local message to the terminal without sending to the MUD.",
+        details=(
+            "Displays local text in the output pane. Variables (@var / %sys) are\n"
+            "expanded before printing.\n"
+            "Example: #echo {Current room: %roomname (#%roomnum)}"
+        ),
+        related=("if", "var"),
+    ),
+    HelpEntry(
+        name="help",
+        category="System",
+        syntax="#help [topic]",
+        summary="Show categorized command/variable help or details for a specific topic.",
+        details=(
+            "Lists all commands and % variables by category, or shows full syntax\n"
+            "and examples for a specific topic (leading # or % is optional).\n"
+            "Examples: #help  |  #help link  |  #help %roomfind"
+        ),
+    ),
+    # --- Scripting: Aliases, Triggers & Classes ---
+    HelpEntry(
+        name="alias",
+        category="Scripting",
+        syntax="#alias [{name} [{command}] [class] [oneshot]]",
+        summary="List, inspect, or define a command alias.",
+        details=(
+            "Expands a command shortcut into one or more ';' separated commands.\n"
+            "Use %1..%9 for positional arguments and %0 for all arguments.\n"
+            "  #alias                         List all defined aliases.\n"
+            "  #alias {name}                  Show definition for {name}.\n"
+            "  #alias {k} {kill %1} {combat}  Define persistent alias in 'combat'.\n"
+            "  #alias {tmp} {look} {always} {1} Define a one-shot alias."
+        ),
+        related=("unalias", "class"),
+    ),
+    HelpEntry(
+        name="unalias",
+        category="Scripting",
+        syntax="#unalias {name}",
+        summary="Remove an existing alias.",
+        details="Deletes the named alias from memory and its .istar file.",
+        related=("alias",),
+    ),
+    HelpEntry(
+        name="trigger",
+        category="Scripting",
+        syntax="#trigger [{pattern} {command} [class] [options]]",
+        summary="List or create a pattern trigger on incoming MUD text.",
+        details=(
+            "Matches incoming lines against a CMUD wildcard or regex pattern.\n"
+            "Wildcards: * (any), ? (char), %d (digits), %n (signed int), %w (letters),\n"
+            "           %a (alnum), %s (spaces), %x (non-space), ~ (escape).\n"
+            "Captures:  %0 (full match), %1..%9 (parenthesized capture groups).\n"
+            "Options:   case | verbatim | regex | prompt | notrig | disable"
+        ),
+        aliases=("trig", "tr"),
+        related=("temp", "untrigger", "class"),
+    ),
+    HelpEntry(
+        name="temp",
+        category="Scripting",
+        syntax="#temp {pattern} {command}",
+        summary="Create a one-shot trigger that removes itself after firing once.",
+        details="Shorthand for a single-use trigger in the 'always' class.",
+        related=("trigger", "untrigger"),
+    ),
+    HelpEntry(
+        name="untrigger",
+        category="Scripting",
+        syntax="#untrigger {pattern}",
+        summary="Remove a trigger matching the exact pattern string.",
+        details="Removes the first trigger matching {pattern} and updates disk storage.",
+        aliases=("untrig",),
+        related=("trigger", "temp"),
+    ),
+    HelpEntry(
+        name="class",
+        category="Scripting",
+        syntax="#class [{path} [1|0|enable|disable|remove]]",
+        summary="List, create, toggle, or set startup state for nested script classes.",
+        details=(
+            "Classes organize aliases, triggers, and variables into hierarchical\n"
+            "folders (using '/' or '|' separators). Disabling a parent blocks children.\n"
+            "  #class                     List all classes and their active state.\n"
+            "  #class {zone/riv} 1        Enable 'zone/riv'.\n"
+            "  #class {combat} {disable}  Disable on startup."
+        ),
+        related=("t+", "t-", "unclass", "delclass"),
+    ),
+    HelpEntry(
+        name="t+",
+        category="Scripting",
+        syntax="#t+ {class}",
+        summary="Enable an existing script class.",
+        details="Enables {class} immediately and persists its state in classes.istar.",
+        related=("t-", "class"),
+    ),
+    HelpEntry(
+        name="t-",
+        category="Scripting",
+        syntax="#t- {class}",
+        summary="Disable an existing script class.",
+        details="Disables {class} (and blocks any nested child classes).",
+        related=("t+", "class"),
+    ),
+    HelpEntry(
+        name="unclass",
+        category="Scripting",
+        syntax="#unclass {path}",
+        summary="Remove a class folder and move its items into 'always'.",
+        details="Deletes {path} and sub-classes while preserving their items under 'always'.",
+        related=("delclass", "class"),
+    ),
+    HelpEntry(
+        name="delclass",
+        category="Scripting",
+        syntax="#delclass {path}",
+        summary="Delete a class folder and all aliases, triggers, and variables inside it.",
+        details="Permanently deletes {path}, sub-classes, and all contained script items.",
+        related=("unclass", "class"),
+    ),
+    # --- Variables & Control Flow ---
+    HelpEntry(
+        name="var",
+        category="Variables & Logic",
+        syntax="#var [{name} [{value}] [class]]",
+        summary="List, inspect, or assign typed variables (@var).",
+        details=(
+            "Parses values into int, float, bool, JSON list/dict, or string.\n"
+            "Reference values anywhere with @name (or @list[0], @dict[key]).\n"
+            "  #var                          List all variables and types.\n"
+            "  #var {target} {goblin}        Set @target to 'goblin'.\n"
+            "  #var {bags} {[\"pack\",\"sack\"]} Set a list variable."
+        ),
+        related=("unvar", "add", "math", "additem", "delitem"),
+    ),
+    HelpEntry(
+        name="unvar",
+        category="Variables & Logic",
+        syntax="#unvar {name} [class]",
+        summary="Delete a variable.",
+        details="Removes @name from the active (or specified) class.",
+        related=("var",),
+    ),
+    HelpEntry(
+        name="add",
+        category="Variables & Logic",
+        syntax="#add {name} {number}",
+        summary="Add a numeric delta to a variable (defaults to 0 if undefined).",
+        details="Increments or decrements a numeric @var in place.",
+        related=("var", "math"),
+    ),
+    HelpEntry(
+        name="math",
+        category="Variables & Logic",
+        syntax="#math {name} {expression}",
+        summary="Evaluate an arithmetic expression and store the result in @name.",
+        details=(
+            "Supports +, -, *, /, //, %, **, parentheses, @vars, and % functions.\n"
+            "Example: #math {dist} {%pathlen(riv) + 2}"
+        ),
+        related=("var", "add", "if"),
+    ),
+    HelpEntry(
+        name="additem",
+        category="Variables & Logic",
+        syntax="#additem {list_var} {item}",
+        summary="Append a typed item to a list variable (creates list if undefined).",
+        details="Appends {item} to @list_var and saves it to variables.istar.",
+        related=("delitem", "var", "forall"),
+    ),
+    HelpEntry(
+        name="delitem",
+        category="Variables & Logic",
+        syntax="#delitem {list_var} {item}",
+        summary="Remove the first matching item from a list variable.",
+        details="Removes {item} from @list_var.",
+        related=("additem", "var"),
+    ),
+    HelpEntry(
+        name="if",
+        category="Variables & Logic",
+        syntax="#if {condition} {then_commands} [{else_commands}]",
+        summary="Conditionally execute commands based on a boolean expression.",
+        details=(
+            "Evaluates {condition} using @vars, %sys vars, comparisons, and boolean\n"
+            "operators (and, or, not, in).\n"
+            "Example: #if {%roomzone == \"Rivendell\"} {#echo {Safe!}} {look}"
+        ),
+        related=("while", "loop", "forall", "math"),
+    ),
+    HelpEntry(
+        name="loop",
+        category="Variables & Logic",
+        syntax="#loop {start} {end} {commands}",
+        summary="Repeat commands across an inclusive integer range using %i.",
+        details=(
+            "Iterates from {start} to {end} (ascending or descending, max 1000).\n"
+            "Substitutes %i with the current loop index on each iteration.\n"
+            "Example: #loop {1} {3} {get %i.coin corpse}"
+        ),
+        related=("forall", "while", "if"),
+    ),
+    HelpEntry(
+        name="forall",
+        category="Variables & Logic",
+        syntax="#forall {list_or_dict_expr} {commands}",
+        summary="Iterate over each item in a list, dict (keys), or string using %i.",
+        details=(
+            "Evaluates {list_or_dict_expr} and runs {commands} with %i set to each element.\n"
+            "Example: #forall {@targets} {kill %i}"
+        ),
+        related=("loop", "while", "additem"),
+    ),
+    HelpEntry(
+        name="while",
+        category="Variables & Logic",
+        syntax="#while {condition} {commands}",
+        summary="Repeat commands while {condition} evaluates to true (max 1000 iterations).",
+        details="Re-evaluates {condition} before each iteration.",
+        related=("if", "loop", "forall"),
+    ),
+    # --- Navigation & Automapper ---
+    HelpEntry(
+        name="walk",
+        category="Navigation",
+        syntax="#walk {room_id | room_tag | room_name}",
+        summary="Pathfind and speedwalk from the current room to a target room.",
+        details=(
+            "Computes the shortest path in the active map and queues the movement\n"
+            "commands to reach the destination."
+        ),
+        related=("safewalk", "teleport", "%pathlen", "%roomfind"),
+    ),
+    HelpEntry(
+        name="safewalk",
+        category="Navigation",
+        syntax="#safewalk {room_id | room_tag | room_name}",
+        summary="Step-by-step speedwalk that waits for each room update before moving.",
+        details="Like #walk, but advances one room at a time as room updates arrive.",
+        related=("walk", "teleport"),
+    ),
+    HelpEntry(
+        name="roomalign",
+        category="Automapper",
+        syntax="#roomalign [align]",
+        summary="View or set the alignment tag (e.g., good, evil, neutral) on the current room.",
+        details="Sets RoomAlign metadata on the active room.",
+        related=("roomtype", "roomnote"),
+    ),
+    # --- Read-Only System Variables & Map Functions ---
+    HelpEntry(
+        name="%sysvars",
+        category="System Vars & Funcs",
+        syntax="%roomnum | %roomid | %roomname | %roomzone | %roomexits | %roomcoords | %roomcost | %roomnote | %roomtype | %roomalign | %host | %port | %profile",
+        summary="Built-in read-only system and current-room variables.",
+        details=(
+            "Expand automatically in commands and #if/#math expressions:\n"
+            "  %roomnum     Numeric ObjID of current room (0 if unmapped).\n"
+            "  %roomid      Custom string tag of current room.\n"
+            "  %roomname    Current room name.\n"
+            "  %roomzone    Current zone name.\n"
+            "  %roomexits   List of exit directions from current room.\n"
+            "  %roomcoords  [X, Y, Z] coordinates of current room.\n"
+            "  %roomcost    Traversal cost of current room (alias: %roomweight).\n"
+            "  %roomnote / %roomtype / %roomalign  Room metadata fields.\n"
+            "  %host / %port / %profile            Active connection info."
+        ),
+        related=("%roomfind", "%pathlen", "var"),
+    ),
+    HelpEntry(
+        name="%roomfind",
+        category="System Vars & Funcs",
+        syntax="%roomfind(query)",
+        summary="Return the numeric ObjID matching a room tag or name (0 if not found).",
+        details=(
+            "Resolves a room tag or name against the active map.\n"
+            "Example: #echo {Rivendell ID: %roomfind(riv)}"
+        ),
+        related=("%pathlen", "%sysvars", "walk"),
+    ),
+    HelpEntry(
+        name="%pathlen",
+        category="System Vars & Funcs",
+        syntax="%pathlen(target)",
+        summary="Return the step count from the current room to target (-1 if unreachable).",
+        details=(
+            "Calculates walk-only shortest path length to {target}.\n"
+            "Example: #if {%pathlen(riv) > 0} {#walk riv}"
+        ),
+        related=("%roomfind", "walk", "%sysvars"),
+    ),
+)
+
+_CATEGORY_ORDER: tuple[str, ...] = (
+    "Connection",
+    "System",
+    "Scripting",
+    "Variables & Logic",
+    "Navigation",
+    "Automapper",
+    "System Vars & Funcs",
+)
+
+
+class HelpManager:
+    def __init__(self, entries: tuple[HelpEntry, ...] = HELP_ENTRIES):
+        self._entries: list[HelpEntry] = list(entries)
+        self._index: dict[str, HelpEntry] = {}
+        for entry in self._entries:
+            self._register(entry)
+
+    def _register(self, entry: HelpEntry):
+        self._index[entry.name.lower()] = entry
+        self._index[entry.name.lstrip("#%").lower()] = entry
+        for alias in entry.aliases:
+            self._index[alias.lower()] = entry
+            self._index[alias.lstrip("#%").lower()] = entry
+
+    @staticmethod
+    def _display_name(name: str) -> str:
+        return name if name.startswith("%") else f"#{name}"
+
+    def format_overview(self) -> str:
+        grouped: dict[str, list[HelpEntry]] = {cat: [] for cat in _CATEGORY_ORDER}
+        for entry in self._entries:
+            grouped.setdefault(entry.category, []).append(entry)
+
+        lines: list[str] = ["[Istari Help]"]
+        for cat, items in grouped.items():
+            if not items:
+                continue
+            lines.append(f"\n{cat}:")
+            for item in items:
+                label = self._display_name(item.name)
+                lines.append(f"  {label:<13} {item.summary}")
+        lines.append("\nType #help <topic> for syntax and examples.")
+        return "\n".join(lines)
+
+    def format_topic(self, raw_topic: str) -> str:
+        key = raw_topic.strip().lower()
+        entry = self._index.get(key) or self._index.get(key.lstrip("#%"))
+        if entry is None:
+            needle = key.lstrip("#%")
+            matches = [
+                self._display_name(e.name)
+                for e in self._entries
+                if needle and (needle in e.name.lower() or needle in e.summary.lower())
+            ]
+            if matches:
+                return (
+                    f"[Help] No exact entry for '{raw_topic}'. "
+                    f"Did you mean: {', '.join(matches)}?"
+                )
+            return f"[Help] No help entry found for '{raw_topic}'. Type #help for a full list."
+
+        title = self._display_name(entry.name)
+        out: list[str] = [
+            f"[Help: {title}] ({entry.category})",
+            f"Syntax:  {entry.syntax}",
+        ]
+        if entry.aliases:
+            alias_str = ", ".join(self._display_name(a) for a in entry.aliases)
+            out.append(f"Aliases: {alias_str}")
+        out.append("")
+        out.append(entry.details)
+        if entry.related:
+            rel_str = ", ".join(self._display_name(r) for r in entry.related)
+            out.append(f"\nRelated: {rel_str}")
+        return "\n".join(out)
+
+    def handle_command(self, line: str) -> tuple[bool, str]:
+        stripped = line.strip()
+        lower = stripped.lower()
+        if lower == "#help":
+            return True, self.format_overview()
+        if lower.startswith("#help "):
+            tokens = parse_args(stripped[6:].strip())
+            if not tokens:
+                return True, self.format_overview()
+            return True, self.format_topic(tokens[0])
+        return False, ""
