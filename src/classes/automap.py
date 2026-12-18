@@ -189,7 +189,6 @@ class MapOptionsDialog(QDialog):
 
     def find_command(self) -> str:
         return self.find_edit.text().strip()
-
 class RoomEditPane(QWidget):
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
@@ -413,7 +412,6 @@ class RoomEditPane(QWidget):
             self.edit_type.text().strip(),
             self.combo_align.currentText().strip() or "neutral",
         )
-
 class MapCanvas(QGraphicsView):
     ROOM_SIZE = 24
     GRID_STEP = 44
@@ -529,7 +527,6 @@ class MapCanvas(QGraphicsView):
             event.accept()
             return
         super().mouseReleaseEvent(event)
-
     def contextMenuEvent(self, event) -> None:
         scene_pos = self.mapToScene(event.pos())
         for item in self._scene.items(scene_pos):
@@ -563,6 +560,7 @@ class MapCanvas(QGraphicsView):
                 event.accept()
                 return
         super().contextMenuEvent(event)
+
     def render_level(
         self,
         rooms: list,
@@ -677,8 +675,6 @@ class MapCanvas(QGraphicsView):
                 marker.setZValue(10)
                 if center_on_active:
                     self.centerOn(cx, cy)
-
-
 class AutoMapPanel(QWidget):
     def __init__(
         self,
@@ -696,7 +692,6 @@ class AutoMapPanel(QWidget):
         self._allow_initial_exits: bool = False
         self._last_exits: dict[str, str] = {}
         self._move_queue: deque[str] = deque()
-        self._pending_reverse: tuple[int, str, int] | None = None
         self.active_room_id: int | None = None
         self.active_zone_id: int | None = None
         self._suppress_queue: bool = False
@@ -795,7 +790,6 @@ class AutoMapPanel(QWidget):
         self.room_editor.on_delete_exit = self._delete_room_exit
         self.room_editor.on_cancel = lambda: self.btn_room_edit.setChecked(False)
         layout.addWidget(self.room_editor, 1)
-
     def walk_to(self, target: str, safe: bool = False) -> tuple[bool, str]:
         if self.map_db is None or self.active_room_id is None:
             return False, "No active map or current room."
@@ -818,7 +812,6 @@ class AutoMapPanel(QWidget):
             return True, f"[SafeWalk] {result.message}"
 
         self._move_queue.clear()
-        self._pending_reverse = None
         self._remaining_walk_steps = 0
         self._walk_path_ids = set(result.room_ids or [])
         self.active_room_id = target_id
@@ -843,7 +836,6 @@ class AutoMapPanel(QWidget):
         if room is None:
             return
         self._move_queue.clear()
-        self._pending_reverse = None
         self._remaining_walk_steps = 0
         self._walk_path_ids.clear()
         self.active_room_id = obj_id
@@ -904,6 +896,7 @@ class AutoMapPanel(QWidget):
             self.active_zone_id = zone_id
         self.render_map(center_on_active=False)
         self._load_room_editor(obj_id)
+
     def _unlink_room_exit(self, exit_id: int) -> None:
         if self.map_db is None:
             return
@@ -1017,6 +1010,7 @@ class AutoMapPanel(QWidget):
         if self.map_db is not None:
             self.map_db.save()
 
+
     def resolve_move_command(self, cmd: str) -> str:
         """Translate virtual cardinal exits (e.g. 'n' -> 'enter') if configured."""
         if self.map_db is None or self.active_room_id is None:
@@ -1075,17 +1069,6 @@ class AutoMapPanel(QWidget):
             return
         self._allow_initial_exits = False
 
-        pending_rev = self._pending_reverse
-        if pending_rev is not None:
-            rev_from, rev_dir, rev_to = pending_rev
-            if rev_from != self.active_room_id:
-                self._pending_reverse = None
-            elif rev_dir in walk_exits:
-                self.map_db.upsert_exit(
-                    rev_from, rev_dir, exit_type="walk", to_id=rev_to
-                )
-                self._pending_reverse = None
-
         for canon in walk_exits:
             self.map_db.upsert_exit(
                 self.active_room_id,
@@ -1093,6 +1076,7 @@ class AutoMapPanel(QWidget):
                 exit_type="walk",
             )
         self.render_map()
+
     def on_room_updated(
         self,
         short_desc: str,
@@ -1187,13 +1171,16 @@ class AutoMapPanel(QWidget):
 
         self.map_db.upsert_exit(prev_id, direction, exit_type="walk", to_id=dest_id)
         if direction in REVERSE_DIRS:
-            self._pending_reverse = (dest_id, REVERSE_DIRS[direction], prev_id)
+            self.map_db.upsert_exit(
+                dest_id, REVERSE_DIRS[direction], exit_type="walk", to_id=prev_id
+            )
         self.active_room_id = dest_id
         if exits:
             self.record_exits(exits)
         else:
             self.render_map()
         return self.active_room_id
+
 
     def render_map(self, center_on_active: bool = True) -> None:
         if self.map_db is None or self.active_room_id is None:
@@ -1281,6 +1268,7 @@ class AutoMapPanel(QWidget):
         if not res.ok or res.directions is None:
             return -1
         return len(res.directions)
+
     def handle_command(self, line: str) -> tuple[bool, str]:
         stripped = line.strip()
         parts = stripped.split(None, 1)
@@ -1288,6 +1276,7 @@ class AutoMapPanel(QWidget):
         rest = parts[1].strip() if len(parts) > 1 else ""
 
         map_cmds = {
+            "#teleport",
             "#delroom",
             "#roomid",
             "#roomzone",
@@ -1305,11 +1294,27 @@ class AutoMapPanel(QWidget):
         if cmd not in map_cmds:
             return False, ""
 
-        if self.map_db is None or self.active_room_id is None:
-            return True, "[Map] No active map or current room."
+        if self.map_db is None:
+            return True, "[Map] No active map."
+
+        tokens = parse_args(rest)
+
+        if cmd == "#teleport":
+            if not tokens:
+                return True, "[Map] Usage: #teleport {room_id | room_tag | room_name}"
+            pf = Pathfinder(self.map_db)
+            target_id, err = pf.resolve_target(tokens[0], active_zone_id=self.active_zone_id)
+            if target_id is None:
+                return True, f"[Map] {err}"
+            self.set_location(target_id)
+            room = self.map_db.get_room(target_id)
+            name = str(room["RoomName"]) if room is not None else ""
+            return True, f"[Map] Location set to #{target_id} ({name})."
+
+        if self.active_room_id is None:
+            return True, "[Map] No active current room."
 
         cur_id = self.active_room_id
-        tokens = parse_args(rest)
 
         if cmd == "#delroom":
             target_id = cur_id
@@ -1382,7 +1387,6 @@ class AutoMapPanel(QWidget):
             self.render_map(center_on_active=False)
             self._load_room_editor(cur_id)
             return True, f"[Map] Room #{cur_id} flag '{flag}' = {enabled}."
-
         if cmd in ("#roomcost", "#roomweight"):
             if not tokens:
                 room = self.map_db.get_room(cur_id)
