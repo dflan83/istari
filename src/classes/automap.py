@@ -1,4 +1,3 @@
-from collections import deque
 from collections.abc import Callable
 from pathlib import Path
 from PySide6.QtGui import QBrush, QColor
@@ -22,13 +21,10 @@ from src.classes.map_constants import (
     CANONICAL_DIRS,
     MAP_EXTENSION,
     MAP_FILE_FILTER,
-    MOVE_FAIL_PHRASES,
-    REVERSE_DIRS,
-    STEP_DELTAS,
 )
+from src.classes.map_movement import MoveController
 from src.classes.map_widgets import MapOptionsDialog, ModeToggle, RoomEditPane
 from src.classes.mapdb import MapDB
-from src.classes.pathfinding import Pathfinder
 
 
 class AutoMapPanel(QWidget):
@@ -49,24 +45,26 @@ class AutoMapPanel(QWidget):
         self._pending_zone: str | None = None
         self._allow_initial_exits: bool = False
         self._last_exits: dict[str, str] = {}
-        self._move_queue: deque[str] = deque()
         self.active_room_id: int | None = None
         self.active_zone_id: int | None = None
-        self._suppress_queue: bool = False
-        self._walk_path_ids: set[int] = set()
-        self._remaining_walk_steps: int = 0
-        self._slowwalk_steps: deque[tuple[str, int]] = deque()
-        self._slowwalk_expected_room: int | None = None
-        self._in_flight_target: int | None = None
+
+        self._fastwalk_timer = QTimer(self)
+        self._fastwalk_timer.setSingleShot(True)
+        self._fastwalk_timer.setInterval(400)
+
         self._render_pending: bool = False
         self._render_center: bool = True
+        self._render_force: bool = False
+        self._rendered_zone_id: int | None = None
+        self._rendered_z: int | None = None
         self._render_timer = QTimer(self)
         self._render_timer.setSingleShot(True)
         self._render_timer.setInterval(16)
         self._render_timer.timeout.connect(self._flush_render)
+
+        self.mover = MoveController(self)
+        self._fastwalk_timer.timeout.connect(self.mover.finish_fastwalk)
         self.commands = MapCommandHandler(self)
-
-
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -121,7 +119,6 @@ class AutoMapPanel(QWidget):
         tool_layout.addWidget(self.btn_room_edit)
         tool_layout.addWidget(self.lbl_location, 1)
 
-
         self.tool_bar.setStyleSheet(
             """
             #mapToolBar {
@@ -151,11 +148,9 @@ class AutoMapPanel(QWidget):
                 color: #C9D1D9;
                 padding-left: 6px;
             }
-
             """
         )
         layout.addWidget(self.tool_bar)
-
         self.canvas = MapCanvas(self)
         self.canvas.on_room_double_clicked = lambda oid: self.walk_to(str(oid))
         self.canvas.can_edit = self._can_drag_rooms
@@ -174,9 +169,13 @@ class AutoMapPanel(QWidget):
         self.room_editor.on_cancel = lambda: self.btn_room_edit.setChecked(False)
         layout.addWidget(self.room_editor, 1)
 
-    def schedule_render(self, center_on_active: bool = True) -> None:
+    def schedule_render(
+        self, center_on_active: bool = True, force_rebuild: bool = False
+    ) -> None:
         if center_on_active:
             self._render_center = True
+        if force_rebuild:
+            self._render_force = True
         if not self._render_pending:
             self._render_pending = True
             self._render_timer.start()
@@ -184,111 +183,22 @@ class AutoMapPanel(QWidget):
     def _flush_render(self) -> None:
         self._render_pending = False
         center = self._render_center
+        force = self._render_force
         self._render_center = False
-        self.render_map(center_on_active=center)
-
-
-    def cancel_slowwalk(self, clear_highlight: bool = True) -> bool:
-        was_active = bool(self._slowwalk_steps) or self._slowwalk_expected_room is not None
-        self._slowwalk_steps.clear()
-        self._slowwalk_expected_room = None
-        if clear_highlight and self._walk_path_ids:
-            self._walk_path_ids.clear()
-            self.render_map(center_on_active=False)
-        return was_active
+        self._render_force = False
+        self.render_map(center_on_active=center, force_rebuild=force)
 
     def stop_walk(self) -> tuple[bool, str]:
-        had_slowwalk = self.cancel_slowwalk(clear_highlight=True)
-        had_remaining = self._remaining_walk_steps > 0
-        self._remaining_walk_steps = 0
-        if self._walk_path_ids:
-            self._walk_path_ids.clear()
-            self.render_map(center_on_active=False)
-        if had_slowwalk or had_remaining:
-            return True, "[Walk] Stopped active speedwalk."
+        label = self.mover.walk_label
+        was_active = self.mover.reset(clear_highlight=True)
+        if was_active:
+            return True, f"[{label}] Stopped active speedwalk."
         return False, "[Walk] No active speedwalk to stop."
-
-    def _dispatch_next_slowwalk_step(self) -> None:
-        if not self._slowwalk_steps:
-            self._slowwalk_expected_room = None
-            return
-        move_cmd, expected_id = self._slowwalk_steps.popleft()
-        self._slowwalk_expected_room = expected_id
-        self._in_flight_target = expected_id
-        self.send_command(move_cmd)
-
 
     def walk_to(
         self, target: str, safe: bool = False, slow: bool = False
     ) -> tuple[bool, str]:
-        if self.map_db is None or self.active_room_id is None:
-            return False, "No active map or current room."
-
-        pf = Pathfinder(self.map_db)
-        target_id, err = pf.resolve_target(target, active_zone_id=self.active_zone_id)
-        if target_id is None:
-            return False, err
-
-        in_flight_room = (
-            self._in_flight_target
-            if (slow and self._in_flight_target is not None and self._move_queue)
-            else None
-        )
-
-        start_id = in_flight_room if in_flight_room is not None else self.active_room_id
-
-        result = pf.find_path(start_id, target_id, walk_only=True)
-        if not result.ok or result.directions is None:
-            return False, result.message
-
-        self.cancel_slowwalk(clear_highlight=False)
-
-        if slow:
-            self._remaining_walk_steps = 0
-            room_ids = result.room_ids or []
-            self._walk_path_ids = set(room_ids)
-            if in_flight_room is not None:
-                self._walk_path_ids.add(self.active_room_id)
-            for idx, move_cmd in enumerate(result.directions):
-                next_id = room_ids[idx + 1] if idx + 1 < len(room_ids) else target_id
-                self._slowwalk_steps.append((move_cmd, next_id))
-            self.render_map()
-            if in_flight_room is not None:
-                self._slowwalk_expected_room = in_flight_room
-                return True, f"[SlowWalk] Rerouting via #{in_flight_room}: {result.message}"
-            if not result.directions:
-                return True, f"[SlowWalk] {result.message}"
-            self._move_queue.clear()
-            self._dispatch_next_slowwalk_step()
-            return True, f"[SlowWalk] {result.message}"
-
-
-        if safe:
-            self._walk_path_ids = set(result.room_ids or [])
-            self._remaining_walk_steps = len(result.directions)
-            self.render_map()
-            for direction in result.directions:
-                self.send_command(direction)
-            return True, f"[SafeWalk] {result.message}"
-
-        self._move_queue.clear()
-        self._remaining_walk_steps = 0
-        self._walk_path_ids = set(result.room_ids or [])
-        self.active_room_id = target_id
-        dest_room = self.map_db.get_room(target_id)
-        if dest_room is not None:
-            self.active_zone_id = int(dest_room["ZoneID"])
-        self.render_map(center_on_active=True)
-
-        self._suppress_queue = True
-        try:
-            for direction in result.directions:
-                self.send_command(direction)
-        finally:
-            self._suppress_queue = False
-
-        return True, f"[Walk] {result.message}"
-
+        return self.mover.walk_to(target, safe=safe, slow=slow)
 
     def set_location(self, obj_id: int) -> None:
         if self.map_db is None:
@@ -296,14 +206,10 @@ class AutoMapPanel(QWidget):
         room = self.map_db.get_room(obj_id)
         if room is None:
             return
-        self.cancel_slowwalk(clear_highlight=False)
-        self._move_queue.clear()
-        self._in_flight_target = None
-        self._remaining_walk_steps = 0
-        self._walk_path_ids.clear()
+        self.mover.reset(clear_highlight=True)
         self.active_room_id = obj_id
         self.active_zone_id = int(room["ZoneID"])
-        self.render_map(center_on_active=True)
+        self.render_map(center_on_active=True, force_rebuild=True)
         if self.btn_room_edit.isChecked():
             self._load_room_editor(obj_id)
 
@@ -357,14 +263,14 @@ class AutoMapPanel(QWidget):
         )
         if obj_id == self.active_room_id:
             self.active_zone_id = zone_id
-        self.render_map(center_on_active=False)
+        self.render_map(center_on_active=False, force_rebuild=True)
         self._load_room_editor(obj_id)
 
     def _unlink_room_exit(self, exit_id: int) -> None:
         if self.map_db is None:
             return
         self.map_db.unlink_exit(exit_id)
-        self.render_map(center_on_active=False)
+        self.render_map(center_on_active=False, force_rebuild=True)
         if self.room_editor._obj_id is not None:
             self._load_room_editor(self.room_editor._obj_id)
 
@@ -372,7 +278,7 @@ class AutoMapPanel(QWidget):
         if self.map_db is None:
             return
         self.map_db.delete_exit(exit_id)
-        self.render_map(center_on_active=False)
+        self.render_map(center_on_active=False, force_rebuild=True)
         if self.room_editor._obj_id is not None:
             self._load_room_editor(self.room_editor._obj_id)
 
@@ -391,7 +297,7 @@ class AutoMapPanel(QWidget):
         if self.map_db is None:
             return
         self.map_db.update_room_coords(obj_id, new_x, new_y)
-        self.render_map(center_on_active=False)
+        self.render_map(center_on_active=False, force_rebuild=True)
         self._load_room_editor(obj_id)
 
     def _default_dialog_target(self) -> str:
@@ -409,7 +315,6 @@ class AutoMapPanel(QWidget):
         cmd = self.find_command.strip()
         if cmd:
             self.send_command(cmd)
-
     def new_map(self) -> None:
         zone_name, ok = QInputDialog.getText(self, "New Map", "Zone name:")
         zone_name = zone_name.strip()
@@ -433,9 +338,10 @@ class AutoMapPanel(QWidget):
             self.map_db.close()
         self.map_db = MapDB(db_path)
 
-        self._move_queue.clear()
-        self._in_flight_target = None
+        self.mover.reset(clear_highlight=True)
         self.active_zone_id = None
+        self._rendered_zone_id = None
+        self._rendered_z = None
         self._pending_zone = zone_name
         self._allow_initial_exits = True
         self.run_find()
@@ -455,12 +361,13 @@ class AutoMapPanel(QWidget):
             self.map_db.close()
         self._pending_zone = None
         self._allow_initial_exits = False
-        self._move_queue.clear()
-        self._in_flight_target = None
+        self.mover.reset(clear_highlight=True)
         self.active_zone_id = None
+        self._rendered_zone_id = None
+        self._rendered_z = None
         self.map_db = MapDB(Path(selected))
         self.active_room_id = self.map_db.get_origin_room_id()
-        self.render_map()
+        self.render_map(force_rebuild=True)
 
     def new_zone(self) -> None:
         if self.map_db is None:
@@ -474,6 +381,7 @@ class AutoMapPanel(QWidget):
     def save_map(self) -> None:
         if self.map_db is not None:
             self.map_db.save()
+
     def resolve_move_command(self, cmd: str) -> str:
         """Translate virtual cardinal exits (e.g. 'n' -> 'enter') if configured."""
         if self.map_db is None or self.active_room_id is None:
@@ -487,34 +395,41 @@ class AutoMapPanel(QWidget):
         return cmd
 
     def queue_command(self, cmd: str) -> None:
-        if self._suppress_queue:
-            return
-        low = cmd.strip().lower()
-        canon = CANONICAL_DIRS.get(low)
-        if canon is not None:
-            self._move_queue.append(canon)
-            return
-        if self.map_db is not None and self.active_room_id is not None:
-            for ex in self.map_db.get_exits_for_rooms([self.active_room_id]):
-                if ex["ExitCommand"] and str(ex["ExitCommand"]).strip().lower() == low:
-                    self._move_queue.append(str(ex["Dir"]).strip().lower())
-                    return
+        self.mover.on_command_sent(cmd)
 
     def handle_output_line(self, plain_text: str) -> None:
-        if not self._move_queue:
-            return
-        lowered = plain_text.lower()
-        if any(phrase in lowered for phrase in MOVE_FAIL_PHRASES):
-            self._move_queue.popleft()
-            self._in_flight_target = None
-            if self._remaining_walk_steps > 0:
-                self._remaining_walk_steps = 0
-                self._walk_path_ids.clear()
-                self.render_map()
-            if self._slowwalk_expected_room is not None or self._slowwalk_steps:
-                self.cancel_slowwalk(clear_highlight=True)
-                self.on_echo("[SlowWalk] Stopped: movement blocked.")
+        self.mover.handle_output_line(plain_text)
 
+    def on_room_updated(
+        self,
+        short_desc: str,
+        exits: dict[str, str] | None = None,
+    ) -> int | None:
+        if self.map_db is None:
+            return None
+
+        short_desc = short_desc.strip()
+        if not short_desc:
+            return None
+
+        if self._pending_zone is not None:
+            zone_name = self._pending_zone
+            self._pending_zone = None
+            self.mover.reset(clear_highlight=True)
+            self.active_room_id = self.map_db.seed_initial_room(
+                zone_name, short_desc
+            )
+            seeded = self.map_db.get_room(self.active_room_id)
+            self.active_zone_id = (
+                int(seeded["ZoneID"]) if seeded is not None else None
+            )
+            if exits:
+                self.record_exits(exits, force=True)
+            else:
+                self.render_map(force_rebuild=True)
+            return self.active_room_id
+
+        return self.mover.reconcile_room(short_desc, exits)
 
     def record_exits(self, exits: dict[str, str], force: bool = False) -> None:
         walk_exits: set[str] = set()
@@ -543,155 +458,52 @@ class AutoMapPanel(QWidget):
                 canon,
                 exit_type="walk",
             )
-        self.schedule_render()
+        self.schedule_render(force_rebuild=True)
 
-    def on_room_updated(
-        self,
-        short_desc: str,
-        exits: dict[str, str] | None = None,
-    ) -> int | None:
-        if self.map_db is None:
-            return None
-
-        short_desc = short_desc.strip()
-        if not short_desc:
-            return None
-
-        if self._pending_zone is not None:
-            zone_name = self._pending_zone
-            self._pending_zone = None
-            self._move_queue.clear()
-            self.active_room_id = self.map_db.seed_initial_room(
-                zone_name, short_desc
-            )
-            seeded = self.map_db.get_room(self.active_room_id)
-            self.active_zone_id = (
-                int(seeded["ZoneID"]) if seeded is not None else None
-            )
-            if exits:
-                self.record_exits(exits, force=True)
-            else:
-                self.render_map()
-            return self.active_room_id
-
-        if self.active_room_id is None or not self._move_queue:
-            return None
-
-        direction = self._move_queue.popleft()
-        self._in_flight_target = None
-
-        if self._remaining_walk_steps > 0:
-            self._remaining_walk_steps -= 1
-        elif (
-            self._walk_path_ids
-            and not self._move_queue
-            and not self._slowwalk_steps
-            and self._slowwalk_expected_room is None
-        ):
-            self._walk_path_ids.clear()
-
-        target_id = self.map_db.get_linked_exit_target(
-            self.active_room_id, direction
-        )
-        if target_id is not None:
-            self.active_room_id = target_id
-            target_room = self.map_db.get_room(target_id)
-            if target_room is not None:
-                self.active_zone_id = int(target_room["ZoneID"])
-            if exits and self._remaining_walk_steps == 0 and not self._slowwalk_steps:
-                self.record_exits(exits)
-            else:
-                self.schedule_render()
-
-            if self._slowwalk_expected_room is not None:
-                if target_id != self._slowwalk_expected_room:
-                    expected = self._slowwalk_expected_room
-                    self.cancel_slowwalk(clear_highlight=True)
-                    self.on_echo(
-                        f"[SlowWalk] Stopped: arrived at #{target_id} instead of expected #{expected}."
-                    )
-                elif self._slowwalk_steps:
-                    self._dispatch_next_slowwalk_step()
-                else:
-                    self._slowwalk_expected_room = None
-                    self._walk_path_ids.clear()
-                    self.render_map(center_on_active=False)
-
-
-            return self.active_room_id
-
-        if not self.btn_mode.isChecked():
-            return None
-
-        prev_id = self.active_room_id
-        prev_room = self.map_db.get_room(prev_id)
-        if prev_room is None:
-            return None
-
-        if direction not in STEP_DELTAS:
-            return None
-
-        dx, dy, dz = STEP_DELTAS[direction]
-        target_x = int(prev_room["X"]) + dx
-        target_y = int(prev_room["Y"]) + dy
-        target_z = int(prev_room["Z"]) + dz
-
-        existing_id = self.map_db.find_room_at(
-            target_x, target_y, target_z, short_desc
-        )
-        if existing_id is not None:
-            dest_id = existing_id
-            existing_room = self.map_db.get_room(existing_id)
-            if existing_room is not None:
-                self.active_zone_id = int(existing_room["ZoneID"])
-        else:
-            zone_id = (
-                self.active_zone_id
-                if self.active_zone_id is not None
-                else int(prev_room["ZoneID"])
-            )
-            dest_id = self.map_db.add_room(
-                zone_id,
-                short_desc,
-                x=target_x,
-                y=target_y,
-                z=target_z,
-            )
-            self.active_zone_id = zone_id
-
-        self.map_db.upsert_exit(prev_id, direction, exit_type="walk", to_id=dest_id)
-        if direction in REVERSE_DIRS:
-            self.map_db.upsert_exit(
-                dest_id, REVERSE_DIRS[direction], exit_type="walk", to_id=prev_id
-            )
-        self.active_room_id = dest_id
-        if exits:
-            self.record_exits(exits)
-        else:
-            self.render_map()
-        return self.active_room_id
-
-    def render_map(self, center_on_active: bool = True) -> None:
+    def render_map(
+        self, center_on_active: bool = True, force_rebuild: bool = True
+    ) -> None:
         if self.map_db is None or self.active_room_id is None:
+            self._rendered_zone_id = None
+            self._rendered_z = None
             self.lbl_location.setText("Zone: —  Room: —")
             self.lbl_location.setToolTip("")
             self.canvas.render_level([], [], None)
             return
         active_room = self.map_db.get_room(self.active_room_id)
         if active_room is None:
+            self._rendered_zone_id = None
+            self._rendered_z = None
             self.lbl_location.setText("Zone: —  Room: —")
             self.lbl_location.setToolTip("")
             self.canvas.render_level([], [], None)
             return
         z = int(active_room["Z"])
+        zone_id = int(active_room["ZoneID"])
         self.lbl_z_level.setText(f"Z: {z}")
-        if not self._slowwalk_steps:
+        if not self.mover.is_speedwalking:
             zone_name = str(active_room["ZoneName"] or "—")
             room_name = str(active_room["RoomName"] or "—")
             loc_text = f"Zone: {zone_name} | Room: {room_name}"
             self.lbl_location.setText(loc_text)
             self.lbl_location.setToolTip(f"{loc_text} (#{self.active_room_id})")
-        zone_id = int(active_room["ZoneID"])
+
+        if (
+            not force_rebuild
+            and self._rendered_zone_id == zone_id
+            and self._rendered_z == z
+            and hasattr(self.canvas, "move_active_marker")
+            and self.canvas.move_active_marker(
+                self.active_room_id,
+                int(active_room["X"]),
+                int(active_room["Y"]),
+                center_on_active=center_on_active,
+            )
+        ):
+            return
+
+        self._rendered_zone_id = zone_id
+        self._rendered_z = z
         rooms = self.map_db.get_rooms_on_level(z, zone_id=zone_id)
         exits = self.map_db.get_exits_for_rooms([int(r["ObjID"]) for r in rooms])
         self.canvas.render_level(
@@ -699,9 +511,8 @@ class AutoMapPanel(QWidget):
             exits,
             self.active_room_id,
             center_on_active=center_on_active,
-            path_room_ids=self._walk_path_ids,
+            path_room_ids=self.mover.walk_path_ids,
         )
-
 
     def get_map_variables(self) -> dict[str, object]:
         return self.commands.get_map_variables()

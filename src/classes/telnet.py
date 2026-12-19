@@ -14,6 +14,7 @@ SE = 240
 EOR = 239
 OPT_ECHO = 1
 
+
 class TelnetParser:
     def __init__(self, send_raw, on_echo_change):
         self.send_raw = send_raw
@@ -72,7 +73,6 @@ class TelnetParser:
         elif opt == OPT_MXP and cmd == DO:
             self.send_raw(bytes([IAC, WILL, OPT_MXP]))
             self.send_raw(bytes([IAC, SB, OPT_MXP, IAC, SE]))
-
 class MudThread(QThread):
     newMessage = Signal(str)
     newRichMessage = Signal(str, list)
@@ -141,7 +141,7 @@ class MudThread(QThread):
                     if cleaned:
                         text = cleaned.decode("latin-1").replace("\r\n", "\n")
                         plain, events, links = mxp.feed_with_links(text)
-                        saw_short_in_chunk = False
+                        saw_exits_in_chunk = False
                         for ev in events:
                             if ev.kind == "room_short":
                                 if pending_room is not None:
@@ -149,10 +149,11 @@ class MudThread(QThread):
                                         pending_room, list(mxp.room_exits)
                                     )
                                 pending_room = ev.attrs["text"]
-                                saw_short_in_chunk = True
+                                saw_exits_in_chunk = False
+                            elif ev.kind == "room_exits":
+                                saw_exits_in_chunk = True
                         if pending_room is not None and (
-                            has_prompt_end
-                            or (not saw_short_in_chunk and "\n" in text)
+                            has_prompt_end or saw_exits_in_chunk
                         ):
                             self.roomUpdated.emit(pending_room, list(mxp.room_exits))
                             pending_room = None
@@ -160,13 +161,9 @@ class MudThread(QThread):
                             self.newMessage.emit(plain)
                             self.newRichMessage.emit(plain, links)
 
-
         except OSError as exc:
             if self._running:
                 self.newMessage.emit(f"\n[Connection error: {exc}]\n")
         finally:
             self.sock = None
             self.disconnected.emit()
-
-
-
