@@ -287,9 +287,13 @@ class MoveController:
     def handle_output_line(self, plain_text: str) -> None:
         if not self.queue and not self.is_speedwalking:
             return
-        lowered = plain_text.lower()
-        if any(phrase in lowered for phrase in MOVE_FAIL_PHRASES):
-            self.rollback_nodir("movement blocked")
+        for raw_line in plain_text.splitlines():
+            line = raw_line.strip().lower()
+            if not line:
+                continue
+            if any(line.startswith(phrase) for phrase in MOVE_FAIL_PHRASES):
+                self.rollback_nodir("movement blocked")
+                return
 
     @staticmethod
     def _room_name_matches(db: MapDB, room_id: int, short_desc: str) -> bool:
@@ -306,7 +310,7 @@ class MoveController:
     def reconcile_room(
         self, short_desc: str, exits: dict[str, str] | None = None
     ) -> int | None:
-        """CMUD-style passive MXP handler: populates newly created rooms and verifies SafeWalk."""
+        """CMUD-style passive MXP handler: populates newly created rooms without overriding user pathing."""
         db = self.panel.map_db
         if db is None:
             return None
@@ -333,29 +337,7 @@ class MoveController:
                     self.panel.schedule_render(center_on_active=True, force_rebuild=True)
                 return move.created_room_id
 
-        # 2. During SafeWalk/SlowWalk, if MXP arrives, verify it matches one of the walked rooms
-        if self.is_speedwalking and self.walk_verify_rooms:
-            if self.queue:
-                matched_idx: int | None = None
-                for idx, move in enumerate(self.queue):
-                    if move.to_room_id is not None and self._room_name_matches(
-                        db, move.to_room_id, short_desc
-                    ):
-                        matched_idx = idx
-                        break
-                if matched_idx is not None:
-                    for _ in range(matched_idx + 1):
-                        self.queue.popleft()
-                    return self.panel.active_room_id
-
-                label = self.walk_label
-                self.reset(clear_highlight=True)
-                self.panel.on_echo(
-                    f"[{label}] Stopped: unexpected room '{short_desc}'."
-                )
-                return self.panel.active_room_id
-
-        # 3. Otherwise (Follow Mode / normal movement): never jump or guess rooms from MXP.
+        # 2. Consume oldest pending move cleanly without jumping or aborting on late/day-night MXP
         if self.queue:
             self.queue.popleft()
         if exits and self.panel.btn_mode.isChecked() and not self.is_speedwalking:

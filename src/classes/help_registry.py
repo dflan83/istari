@@ -15,6 +15,7 @@ class HelpEntry:
     aliases: tuple[str, ...] = ()
     related: tuple[str, ...] = ()
 
+
 @dataclass(frozen=True)
 class HelpLink:
     start: int
@@ -32,7 +33,7 @@ HELP_ENTRIES: tuple[HelpEntry, ...] = (
         summary="Clear all text from the terminal output window.",
         details="Wipes the visible terminal scrollback buffer in the main output pane.",
         related=("echo", "help"),
-    ),    
+    ),
     HelpEntry(
         name="con",
         category="Connection",
@@ -73,7 +74,7 @@ HELP_ENTRIES: tuple[HelpEntry, ...] = (
         summary="Disconnect and close the Istari client window.",
         details="Cleanly closes any active MUD connection and exits the application.",
         related=("dis", "clear"),
-    ),    
+    ),
     HelpEntry(
         name="help",
         category="System",
@@ -150,7 +151,6 @@ HELP_ENTRIES: tuple[HelpEntry, ...] = (
         details="Resumes every enabled timer from its remaining countdown.",
         related=("tickoff", "timer", "untimer"),
     ),
-
     HelpEntry(
         name="trigger",
         category="Scripting",
@@ -335,44 +335,183 @@ HELP_ENTRIES: tuple[HelpEntry, ...] = (
         name="walk",
         category="Navigation",
         syntax="#walk {room_id | room_tag | room_name}",
-        summary="Pathfind and speedwalk from the current room to a target room.",
+        summary="Pathfind and burst-speedwalk immediately to a target room.",
         details=(
-            "Computes the shortest path in the active map and queues the movement\n"
-            "commands to reach the destination."
+            "Computes the shortest walk-only path in the active map, snaps the\n"
+            "player marker to the destination, and sends all movement commands."
         ),
-        related=("safewalk", "teleport", "%pathlen", "%roomfind"),
+        related=("safewalk", "slowwalk", "stop", "teleport", "%pathlen", "%roomfind"),
     ),
     HelpEntry(
         name="safewalk",
         category="Navigation",
         syntax="#safewalk {room_id | room_tag | room_name}",
-        summary="Step-by-step speedwalk that waits for each room update before moving.",
-        details="Like #walk, but advances one room at a time as room updates arrive.",
-        related=("walk", "teleport"),
+        summary="Paced speedwalk (~50ms/step) that halts on blocked exits or #nodir.",
+        details=(
+            "Computes the shortest path and steps briskly (~50ms per room) while\n"
+            "halting immediately if a move is blocked or #nodir / #nomap fires."
+        ),
+        related=("walk", "slowwalk", "stop", "nodir", "nomap"),
     ),
     HelpEntry(
         name="slowwalk",
         category="Navigation",
         syntax="#slowwalk {room_id | room_tag | room_name}",
-        summary="Paced speedwalk that sends one move at a time after each MXP room update.",
+        summary="Slower paced speedwalk (~120ms/step) that halts on blocked exits.",
         details=(
-            "Computes the shortest path and sends one step at a time, waiting for\n"
-            "each incoming MXP room update before sending the next direction.\n"
-            "Automatically aborts if a move fails or arrives in an unexpected room."
+            "Computes the shortest path and steps one room every ~120ms, halting\n"
+            "immediately if movement fails or #nodir / #nomap / #stop is issued."
         ),
-        related=("walk", "safewalk", "teleport"),
+        related=("walk", "safewalk", "stop", "nodir", "nomap"),
     ),
     HelpEntry(
         name="stop",
         category="Navigation",
         syntax="#stop",
-        summary="Cancel an active #slowwalk or queued speedwalk immediately.",
+        summary="Cancel an active #walk, #safewalk, or #slowwalk immediately.",
         details=(
-            "Clears any remaining #slowwalk steps, pending movement queue entries,\n"
+            "Clears any remaining speedwalk steps, pending movement queue entries,\n"
             "and path highlights on the automap."
         ),
-        related=("slowwalk", "walk", "safewalk"),
-    ),    
+        related=("walk", "safewalk", "slowwalk"),
+    ),
+    HelpEntry(
+        name="ok",
+        category="Navigation",
+        syntax="#ok",
+        summary="Confirm the oldest pending map movement without waiting for MXP.",
+        details=(
+            "Pops and confirms the oldest pending movement entry in the automapper\n"
+            "queue (useful in dark rooms or brief mode where MXP room tags are omitted)."
+        ),
+        related=("nodir", "nomap", "walk"),
+    ),
+    HelpEntry(
+        name="nodir",
+        category="Navigation",
+        syntax="#nodir",
+        summary="Roll back the last move (and any newly created room/exit) and stop walking.",
+        details=(
+            "CMUD-compatible movement failure command for triggers on blocked exits\n"
+            "(e.g., closed doors or walls). Reverts the player marker to the previous\n"
+            "room, deletes any unconfirmed room/exit created by that step, and halts\n"
+            "active speedwalks."
+        ),
+        related=("nomap", "ok", "stop"),
+    ),
+    HelpEntry(
+        name="nomap",
+        category="Navigation",
+        syntax="#nomap",
+        summary="Revert the last move due to a temporary block (exhaustion/combat) and stop walking.",
+        details=(
+            "CMUD-compatible command for triggers when movement is temporarily prevented\n"
+            "(e.g., exhaustion, stun, or combat). Reverts the player marker and cleans\n"
+            "up any unconfirmed room creation without invalidating mapped exits."
+        ),
+        related=("nodir", "ok", "stop"),
+    ),
+    HelpEntry(
+        name="teleport",
+        category="Automapper",
+        syntax="#teleport {room_id | room_tag | room_name}",
+        summary="Move the automap marker directly to a room without sending MUD commands.",
+        details="Resolves {target} in the active map and sets the current map location.",
+        related=("walk", "roomid", "%roomfind"),
+    ),
+    HelpEntry(
+        name="delroom",
+        category="Automapper",
+        syntax="#delroom [obj_id]",
+        summary="Delete the current room (or specified ObjID) and its connected exits.",
+        details="Removes the room from SQLite and shifts the marker to an adjacent room.",
+        related=("unlink", "link"),
+    ),
+    HelpEntry(
+        name="link",
+        category="Automapper",
+        syntax="#link {dir[:cmd]} {target_id} [both] [rev_dir[:cmd]]",
+        summary="Link an exit direction (and optional custom command) to a target room.",
+        details=(
+            "Creates or updates an exit from the current room to {target_id}.\n"
+            "  #link {n} {42} {both}               Two-way link north <-> south.\n"
+            "  #link {n:enter} {42} {both} {s:out} Virtual cardinal with custom commands."
+        ),
+        related=("unlink", "exitcost", "delroom"),
+    ),
+    HelpEntry(
+        name="unlink",
+        category="Automapper",
+        syntax="#unlink {dir} [both]",
+        summary="Unlink an exit direction into an unlinked gold stub (optionally both ways).",
+        details="Clears ToID on {dir} (and the reverse exit if 'both' is specified).",
+        related=("link", "delroom"),
+    ),
+    HelpEntry(
+        name="exitcost",
+        category="Automapper",
+        syntax="#exitcost {dir} {cost}",
+        summary="Set pathfinding traversal cost on an exit from the current room.",
+        details="Adds extra weight to {dir} when computing shortest paths.",
+        related=("roomcost", "link"),
+    ),
+    HelpEntry(
+        name="roomid",
+        category="Automapper",
+        syntax="#roomid [tag]",
+        summary="View or set the custom string tag (e.g., 'bree') on the current room.",
+        details="Sets RoomID so you can #walk or #teleport by short tag name.",
+        related=("roomname", "roomzone", "teleport", "%roomfind"),
+    ),
+    HelpEntry(
+        name="roomname",
+        category="Automapper",
+        syntax="#roomname [name]",
+        summary="View or rename the current room.",
+        details="Updates RoomName on the active room.",
+        related=("roomid", "roomzone"),
+    ),
+    HelpEntry(
+        name="roomzone",
+        category="Automapper",
+        syntax="#roomzone [zone_name]",
+        summary="View or move the current room into a named zone.",
+        details="Creates the zone if needed and assigns the active room to it.",
+        related=("roomname", "roomid"),
+    ),
+    HelpEntry(
+        name="roomflag",
+        category="Automapper",
+        syntax="#roomflag {noenter|stub} [on|off]",
+        summary="Toggle or set NoEnter or IsStub flags on the current room.",
+        details="NoEnter excludes the room from pathfinding; IsStub marks fog-of-war stubs.",
+        related=("roomcost", "roomnote"),
+    ),
+    HelpEntry(
+        name="roomcost",
+        category="Automapper",
+        syntax="#roomcost [number]",
+        summary="View or set the pathfinding traversal cost of the current room.",
+        details="Sets RoomCost (also aliased as #roomweight) for Dijkstra pathfinding.",
+        aliases=("roomweight",),
+        related=("exitcost", "roomflag"),
+    ),
+    HelpEntry(
+        name="roomnote",
+        category="Automapper",
+        syntax="#roomnote [text]",
+        summary="View or update notes attached to the current room.",
+        details="Stores freeform RoomNote metadata on the active room.",
+        related=("roomtype", "roomalign"),
+    ),
+    HelpEntry(
+        name="roomtype",
+        category="Automapper",
+        syntax="#roomtype [type]",
+        summary="View or set the terrain/category type on the current room.",
+        details="Sets RoomType metadata on the active room.",
+        related=("roomnote", "roomalign"),
+    ),
     HelpEntry(
         name="roomalign",
         category="Automapper",
@@ -424,7 +563,6 @@ HELP_ENTRIES: tuple[HelpEntry, ...] = (
         related=("%roomfind", "walk", "%sysvars"),
     ),
 )
-
 _CATEGORY_ORDER: tuple[str, ...] = (
     "Connection",
     "System",
@@ -523,7 +661,6 @@ class HelpManager:
                     )
                 )
         return text, links
-
 
     @staticmethod
     def _display_name(name: str) -> str:
