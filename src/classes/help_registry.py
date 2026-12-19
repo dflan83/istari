@@ -422,10 +422,16 @@ HELP_ENTRIES: tuple[HelpEntry, ...] = (
     HelpEntry(
         name="delroom",
         category="Automapper",
-        syntax="#delroom [obj_id]",
-        summary="Delete the current room (or specified ObjID) and its connected exits.",
-        details="Removes the room from SQLite and shifts the marker to an adjacent room.",
-        related=("unlink", "link"),
+        syntax="#delroom {obj_id | dir | room_id}",
+        summary="Delete a room by ObjID, standard cardinal direction, or RoomID tag.",
+        details=(
+            "Permanently removes the target room and its connected exits from SQLite.\n"
+            "Requires an explicit target (bare #delroom is blocked for safety).\n"
+            "  #delroom {42}          Delete room ObjID #42.\n"
+            "  #delroom {e}           Delete the room linked to the east.\n"
+            "  #delroom {magistrate}  Delete the room tagged with RoomID 'magistrate'."
+        ),
+        related=("unlink", "link", "roomid"),
     ),
     HelpEntry(
         name="link",
