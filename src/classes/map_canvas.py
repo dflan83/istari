@@ -9,6 +9,8 @@ from PySide6.QtGui import (
     QPolygonF,
 )
 from PySide6.QtWidgets import (
+    QGraphicsEllipseItem,
+    QGraphicsRectItem,
     QGraphicsScene,
     QGraphicsView,
     QMenu,
@@ -40,6 +42,10 @@ class MapCanvas(QGraphicsView):
         self._drag_start_grid: tuple[int, int] | None = None
         self._drag_ghost = None
         self._has_centered: bool = False
+        self._room_items: dict[int, QGraphicsRectItem] = {}
+        self._path_room_ids: set[int] = set()
+        self._active_room_id: int | None = None
+        self._player_marker: QGraphicsEllipseItem | None = None
         self._cam_anim = QVariantAnimation(self)
         self._cam_anim.setDuration(140)
         self._cam_anim.setEasingCurve(QEasingCurve.Type.OutQuad)
@@ -49,6 +55,64 @@ class MapCanvas(QGraphicsView):
         if isinstance(value, QPointF):
             self.centerOn(value)
 
+    def move_active_marker(
+        self,
+        new_active_id: int,
+        grid_x: int,
+        grid_y: int,
+        center_on_active: bool = True,
+    ) -> bool:
+        """Fast-path marker move on the already-rendered level without rebuilding scene."""
+        new_rect = self._room_items.get(new_active_id)
+        if new_rect is None:
+            return False
+
+        old_id = self._active_room_id
+        if old_id is not None and old_id != new_active_id:
+            old_rect = self._room_items.get(old_id)
+            if old_rect is not None:
+                is_path = old_id in self._path_room_ids
+                old_rect.setPen(
+                    QPen(QColor("#58A6FF"), 2.2)
+                    if is_path
+                    else QPen(QColor("#C9D1D9"), 1.5)
+                )
+                old_rect.setBrush(
+                    QBrush(QColor("#243447"))
+                    if is_path
+                    else QBrush(QColor("#2B303A"))
+                )
+                old_rect.setZValue(5 if is_path else 0)
+
+        new_rect.setPen(QPen(QColor("#D4AF37"), 2.5))
+        new_rect.setBrush(QBrush(QColor("#3E4C5E")))
+        new_rect.setZValue(8)
+        self._active_room_id = new_active_id
+
+        cx = grid_x * self.GRID_STEP
+        cy = -grid_y * self.GRID_STEP
+        marker_r = 5.0
+        if self._player_marker is None:
+            self._player_marker = self._scene.addEllipse(
+                cx - marker_r,
+                cy - marker_r,
+                marker_r * 2.0,
+                marker_r * 2.0,
+                QPen(QColor("#181A1F"), 1.2),
+                QBrush(QColor("#3B82F6")),
+            )
+            self._player_marker.setZValue(10)
+        else:
+            self._player_marker.setRect(
+                cx - marker_r,
+                cy - marker_r,
+                marker_r * 2.0,
+                marker_r * 2.0,
+            )
+
+        if center_on_active:
+            self.smooth_center_on(cx, cy, animate=True)
+        return True
     def _add_vertical_indicator(
         self,
         cx: float,
@@ -310,6 +374,10 @@ class MapCanvas(QGraphicsView):
         path_room_ids: set[int] | None = None,
     ) -> None:
         self._scene.clear()
+        self._room_items.clear()
+        self._player_marker = None
+        self._active_room_id = active_room_id
+        self._path_room_ids = set(path_room_ids) if path_room_ids else set()
         if not rooms:
             return
 
@@ -383,7 +451,7 @@ class MapCanvas(QGraphicsView):
         room_brush = QBrush(QColor("#2B303A"))
         path_brush = QBrush(QColor("#243447"))
         active_brush = QBrush(QColor("#3E4C5E"))
-        highlighted = path_room_ids or set()
+        highlighted = self._path_room_ids
 
         for room in rooms:
             obj_id = int(room["ObjID"])
@@ -402,6 +470,7 @@ class MapCanvas(QGraphicsView):
                 brush,
             )
             rect_item.setData(0, obj_id)
+            self._room_items[obj_id] = rect_item
             tag_line = f" [{room['RoomID']}]" if room["RoomID"] else ""
             tooltip = f"#{obj_id}{tag_line}: {room['RoomName']}\n{room['ZoneName']}"
             rect_item.setToolTip(tooltip)
@@ -425,7 +494,7 @@ class MapCanvas(QGraphicsView):
                 marker_r = 5.0
                 player_pen = QPen(QColor("#181A1F"), 1.2)
                 player_brush = QBrush(QColor("#3B82F6"))
-                marker = self._scene.addEllipse(
+                self._player_marker = self._scene.addEllipse(
                     cx - marker_r,
                     cy - marker_r,
                     marker_r * 2.0,
@@ -433,7 +502,7 @@ class MapCanvas(QGraphicsView):
                     player_pen,
                     player_brush,
                 )
-                marker.setZValue(10)
+                self._player_marker.setZValue(10)
                 if center_on_active:
                     self.smooth_center_on(cx, cy, animate=True)
             elif is_path:

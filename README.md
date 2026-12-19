@@ -65,16 +65,17 @@ istari/
 │   └── classes/
 │       ├── alias.py         # Alias manager and aliases.istar persistence
 │       ├── ansi.py          # ANSI color parser and theme-aware SGR formatting
-│       ├── automap.py       # AutoMapPanel controller, MXP room sync, and #slowwalk/#stop queue
+│       ├── automap.py       # AutoMapPanel controller, MXP room sync, and map lifecycle
 │       ├── classes.py       # ClassManager, nested class hierarchy, and active class scoping
 │       ├── cleanup.py       # Maintenance utilities and empty class/folder pruning
 │       ├── cmdparser.py     # Command parser, control flow (#if/#loop/#forall/#while), and depth context
 │       ├── expr.py          # Safe cached AST expression evaluator and built-in functions
 │       ├── help_registry.py # Self-documenting command/variable registry and clickable #help formatter
 │       ├── history.py       # Command input history manager
-│       ├── map_canvas.py    # QGraphicsScene/View map canvas, room/exit rendering, and path highlights
+│       ├── map_canvas.py    # QGraphicsScene/View map canvas, vertical +/- badges, one-way arrows, and highlights
 │       ├── map_commands.py  # Map CLI commands (#teleport, #link, #roomid, #roomcost, etc.) and % vars
 │       ├── map_constants.py # Canonical directions, reverse mappings, step deltas, and map constants
+│       ├── map_movement.py  # Optimistic client-driven movement, rollback, and paced speedwalk engine
 │       ├── map_widgets.py   # MapOptionsDialog, ModeToggle, and RoomEditPane inspector
 │       ├── mapdb.py         # SQLite (.dbi) map schema, RoomNameTbl, commit revision tracking, and queries
 │       ├── mxp.py           # MXP tag parser and clickable links/submenus
@@ -84,6 +85,8 @@ istari/
 │       ├── timers.py        # Monotonic QTimer scheduler and timers.istar persistence
 │       ├── trigger.py       # Trigger pattern matching and triggers.istar persistence
 │       └── variables.py     # Typed variable store (@var) and variables.istar persistence
+├── utilities/
+│   └── cmud_conversion/     # Offline map migration tools (import_cmud_dbm.py and zone compactor)
 ├── muds/
 │   └── <mud_name>/          # Per-MUD isolated profile directory
 │       ├── mud.cfg          # Connection settings, theme choice, and optional auto-login character
@@ -133,9 +136,11 @@ Istari features a CMUD-style command parser (`cmdparser.py`) with quiet nested e
 
 ### Automapper & Navigation
 * **SQLite Map Storage (`mapdb.py`):** Portable `.dbi` per-MUD map databases with `ObjectTbl.RoomID`, `RoomNameTbl` alternate room names, room/exit traversal costs, flags (`noenter`, `stub`), and visual overrides.
-* **Interactive Map Canvas & Room Editor (`map_canvas.py`, `map_widgets.py`):** Follow/Create modes, grid snap, Z-level tracking, click-to-edit room inspector, and path highlighting.
-* **Map & Link Commands (`map_commands.py`):** `#teleport`, `#link` (including floating stubs, `{both}`, and virtual cardinal mappings like `{n:enter}`), `#unlink`, `#delroom`, `#roomid`, `#roomzone`, `#roomname`, `#roomflag`, `#roomcost`, `#roomnote`, `#roomtype`, `#roomalign`, and `#exitcost`.
-* **`rustworkx` Pathfinding & Paced Walking (`pathfinding.py`, `automap.py`):** Revision-cached `rustworkx.PyDiGraph` Dijkstra routing (with automatic `heapq` fallback), supporting `#walk`, `#safewalk`, MXP-synchronized `#slowwalk` (with race-free mid-route retargeting), and `#stop`.
+* **Interactive Map Canvas & Room Editor (`map_canvas.py`, `map_widgets.py`):** Follow/Create modes, grid snap, Z-level tracking, vertical exit badges (`+` for `up`, `-` for `down`), one-way directional exit arrows, click-to-edit room inspector, and path highlighting.
+* **Optimistic Client-Driven Movement (`map_movement.py`):** CMUD-style instant position prediction and fast canvas marker updates on movement commands, with automatic rollback on blocked moves and MXP verification.
+* **Map & Link Commands (`map_commands.py`):** `#teleport` (default `tel` alias), `#link` (including floating stubs, `{both}`, and virtual cardinal mappings like `{n:enter}`), `#unlink`, `#delroom`, `#roomid`, `#roomzone`, `#roomname`, `#roomflag`, `#roomcost`, `#roomnote`, `#roomtype`, `#roomalign`, and `#exitcost`.
+* **`rustworkx` Pathfinding & Paced Walking (`pathfinding.py`, `map_movement.py`):** Revision-cached `rustworkx.PyDiGraph` Dijkstra routing (with automatic `heapq` fallback), supporting `#walk`, `#safewalk`, paced `#slowwalk` (with race-free mid-route retargeting), and `#stop`.
+* **CMUD Conversion Utilities (`utilities/cmud_conversion/`):** Offline tools to convert CMUD `.dbm` databases to Istari `.dbi` maps and compact zone coordinates.
 
 ---
 
@@ -162,7 +167,7 @@ Istari features a CMUD-style command parser (`cmdparser.py`) with quiet nested e
 | `#forall {items} {cmds}` | Iterate over a list, dict, or string (`%i`) |
 | `#while {cond} {cmds}` | Loop while a condition evaluates true |
 | `#walk {target}` | Instant pathfind and speedwalk to room ID, tag, or name |
-| `#slowwalk {target}` | MXP-paced room-by-room speedwalk |
+| `#slowwalk {target}` | Paced room-by-room speedwalk |
 | `#stop` | Cancel an active `#slowwalk` or queued speedwalk |
 | `#teleport {target}` | Sync active map position without sending MUD commands |
 | `#link {dir[:cmd]} {id}` | Link an exit (supports `[both]` and virtual cardinal commands) |
@@ -176,11 +181,11 @@ Istari features a CMUD-style command parser (`cmdparser.py`) with quiet nested e
 * [x] Class-scoped aliases, triggers, typed variables (`variables.istar`), and timers (`timers.istar`)
 * [x] Safe AST expression evaluator (`#math`, `#if`, `#loop`, `#forall`, `#while`)
 * [x] Clickable MXP links/submenus and clickable `#help` command registry
-* [x] Modular automapper with `RoomNameTbl`, `ObjectTbl.RoomID`, `#link`, and `rustworkx` cached pathfinding
-* [x] MXP-synchronized `#slowwalk` with mid-route retargeting and `#stop`
+* [x] Modular automapper with `RoomNameTbl`, `ObjectTbl.RoomID`, `#link`, `#teleport`, vertical `+`/`-` indicators, one-way exit arrows, and `rustworkx` cached pathfinding
+* [x] Optimistic client-driven movement with rollback and paced `#slowwalk` (`#stop`)
+* [x] Offline CMUD `.dbm` map importer and zone compactor (`utilities/cmud_conversion/`)
 * [ ] `#path` commands (`#path`, `#path run`, `#path reverse`, etc.)
 * [ ] `#link` `{new}` / `{new:Zone Name}` fog-of-war stub spawning and Offline Automapper Stub Mode
-* [ ] CMUD `.dbm` map importer
 * [ ] `#prioritize` / `#deprioritize`, expandable multi-line script box, and raw ANSI `#savebuffer` export
 * [ ] **Spellbook** — Split-pane viewer/editor for classes, aliases, triggers, timers, and variables
 * [ ] **Atlas** — Lazy-loaded Zone/Room tree browser

@@ -10,6 +10,9 @@ if TYPE_CHECKING:
 
 MAP_COMMANDS = frozenset(
     {
+        "#ok",
+        "#nodir",
+        "#nomap",
         "#teleport",
         "#delroom",
         "#roomid",
@@ -112,6 +115,18 @@ class MapCommandHandler:
         if cmd not in MAP_COMMANDS:
             return False, ""
 
+        if cmd == "#ok":
+            self.panel.mover.confirm_ok()
+            return True, ""
+
+        if cmd == "#nodir":
+            self.panel.mover.rollback_nodir("blocked (#nodir)")
+            return True, ""
+
+        if cmd == "#nomap":
+            self.panel.mover.rollback_nomap("ignored (#nomap)")
+            return True, ""
+
         db = self.panel.map_db
         if db is None:
             return True, "[Map] No active map."
@@ -159,7 +174,6 @@ class MapCommandHandler:
                         self.panel.active_zone_id = int(nr["ZoneID"])
             self.panel.render_map()
             return True, f"[Map] Deleted room #{target_id}."
-
         if cmd == "#roomid":
             if not tokens:
                 room = db.get_room(cur_id)
@@ -181,6 +195,7 @@ class MapCommandHandler:
             self.panel.render_map(center_on_active=False)
             self.panel._load_room_editor(cur_id)
             return True, f"[Map] Room #{cur_id} moved to zone '{tokens[0]}'."
+
         if cmd == "#roomname":
             if not tokens:
                 room = db.get_room(cur_id)
