@@ -2,6 +2,7 @@ from collections import deque
 from collections.abc import Callable
 from pathlib import Path
 from PySide6.QtGui import QBrush, QColor
+from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import (
     QDialog,
     QFileDialog,
@@ -10,6 +11,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QMenuBar,
     QPushButton,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -35,9 +37,11 @@ class AutoMapPanel(QWidget):
         parent: QWidget | None = None,
         send_command: Callable[[str], None] | None = None,
         map_db: MapDB | None = None,
+        on_echo: Callable[[str], None] | None = None,
     ):
         super().__init__(parent)
         self.send_command: Callable[[str], None] = send_command or (lambda _cmd: None)
+        self.on_echo: Callable[[str], None] = on_echo or (lambda _msg: None)
         self.map_db: MapDB | None = map_db
         self.default_dir: Path | None = None
         self.default_map_name: str = "map"
@@ -53,7 +57,15 @@ class AutoMapPanel(QWidget):
         self._remaining_walk_steps: int = 0
         self._slowwalk_steps: deque[tuple[str, int]] = deque()
         self._slowwalk_expected_room: int | None = None
+        self._in_flight_target: int | None = None
+        self._render_pending: bool = False
+        self._render_center: bool = True
+        self._render_timer = QTimer(self)
+        self._render_timer.setSingleShot(True)
+        self._render_timer.setInterval(16)
+        self._render_timer.timeout.connect(self._flush_render)
         self.commands = MapCommandHandler(self)
+
 
 
         layout = QVBoxLayout(self)
@@ -97,11 +109,18 @@ class AutoMapPanel(QWidget):
         self.btn_room_edit = QPushButton("Room Edit", self.tool_bar)
         self.btn_room_edit.setCheckable(True)
 
+        self.lbl_location = QLabel("Zone: —  Room: —", self.tool_bar)
+        self.lbl_location.setObjectName("mapLocationLabel")
+        self.lbl_location.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
+        )
+
         tool_layout.addWidget(self.btn_mode)
         tool_layout.addWidget(self.btn_grid_snap)
         tool_layout.addWidget(self.lbl_z_level)
         tool_layout.addWidget(self.btn_room_edit)
-        tool_layout.addStretch(1)
+        tool_layout.addWidget(self.lbl_location, 1)
+
 
         self.tool_bar.setStyleSheet(
             """
@@ -128,6 +147,11 @@ class AutoMapPanel(QWidget):
                 border-radius: 4px;
                 padding: 3px 8px;
             }
+            #mapLocationLabel {
+                color: #C9D1D9;
+                padding-left: 6px;
+            }
+
             """
         )
         layout.addWidget(self.tool_bar)
@@ -149,6 +173,20 @@ class AutoMapPanel(QWidget):
         self.room_editor.on_delete_exit = self._delete_room_exit
         self.room_editor.on_cancel = lambda: self.btn_room_edit.setChecked(False)
         layout.addWidget(self.room_editor, 1)
+
+    def schedule_render(self, center_on_active: bool = True) -> None:
+        if center_on_active:
+            self._render_center = True
+        if not self._render_pending:
+            self._render_pending = True
+            self._render_timer.start()
+
+    def _flush_render(self) -> None:
+        self._render_pending = False
+        center = self._render_center
+        self._render_center = False
+        self.render_map(center_on_active=center)
+
 
     def cancel_slowwalk(self, clear_highlight: bool = True) -> bool:
         was_active = bool(self._slowwalk_steps) or self._slowwalk_expected_room is not None
@@ -176,7 +214,9 @@ class AutoMapPanel(QWidget):
             return
         move_cmd, expected_id = self._slowwalk_steps.popleft()
         self._slowwalk_expected_room = expected_id
+        self._in_flight_target = expected_id
         self.send_command(move_cmd)
+
 
     def walk_to(
         self, target: str, safe: bool = False, slow: bool = False
@@ -190,10 +230,11 @@ class AutoMapPanel(QWidget):
             return False, err
 
         in_flight_room = (
-            self._slowwalk_expected_room
-            if (slow and self._slowwalk_expected_room is not None and self._move_queue)
+            self._in_flight_target
+            if (slow and self._in_flight_target is not None and self._move_queue)
             else None
         )
+
         start_id = in_flight_room if in_flight_room is not None else self.active_room_id
 
         result = pf.find_path(start_id, target_id, walk_only=True)
@@ -257,6 +298,7 @@ class AutoMapPanel(QWidget):
             return
         self.cancel_slowwalk(clear_highlight=False)
         self._move_queue.clear()
+        self._in_flight_target = None
         self._remaining_walk_steps = 0
         self._walk_path_ids.clear()
         self.active_room_id = obj_id
@@ -392,6 +434,7 @@ class AutoMapPanel(QWidget):
         self.map_db = MapDB(db_path)
 
         self._move_queue.clear()
+        self._in_flight_target = None
         self.active_zone_id = None
         self._pending_zone = zone_name
         self._allow_initial_exits = True
@@ -413,6 +456,7 @@ class AutoMapPanel(QWidget):
         self._pending_zone = None
         self._allow_initial_exits = False
         self._move_queue.clear()
+        self._in_flight_target = None
         self.active_zone_id = None
         self.map_db = MapDB(Path(selected))
         self.active_room_id = self.map_db.get_origin_room_id()
@@ -462,12 +506,15 @@ class AutoMapPanel(QWidget):
         lowered = plain_text.lower()
         if any(phrase in lowered for phrase in MOVE_FAIL_PHRASES):
             self._move_queue.popleft()
+            self._in_flight_target = None
             if self._remaining_walk_steps > 0:
                 self._remaining_walk_steps = 0
                 self._walk_path_ids.clear()
                 self.render_map()
             if self._slowwalk_expected_room is not None or self._slowwalk_steps:
                 self.cancel_slowwalk(clear_highlight=True)
+                self.on_echo("[SlowWalk] Stopped: movement blocked.")
+
 
     def record_exits(self, exits: dict[str, str], force: bool = False) -> None:
         walk_exits: set[str] = set()
@@ -486,7 +533,7 @@ class AutoMapPanel(QWidget):
             and not self._allow_initial_exits
             and not self.btn_mode.isChecked()
         ):
-            self.render_map()
+            self.schedule_render()
             return
         self._allow_initial_exits = False
 
@@ -496,7 +543,7 @@ class AutoMapPanel(QWidget):
                 canon,
                 exit_type="walk",
             )
-        self.render_map()
+        self.schedule_render()
 
     def on_room_updated(
         self,
@@ -531,10 +578,16 @@ class AutoMapPanel(QWidget):
             return None
 
         direction = self._move_queue.popleft()
+        self._in_flight_target = None
 
         if self._remaining_walk_steps > 0:
             self._remaining_walk_steps -= 1
-        elif self._walk_path_ids:
+        elif (
+            self._walk_path_ids
+            and not self._move_queue
+            and not self._slowwalk_steps
+            and self._slowwalk_expected_room is None
+        ):
             self._walk_path_ids.clear()
 
         target_id = self.map_db.get_linked_exit_target(
@@ -545,20 +598,25 @@ class AutoMapPanel(QWidget):
             target_room = self.map_db.get_room(target_id)
             if target_room is not None:
                 self.active_zone_id = int(target_room["ZoneID"])
-            if exits:
+            if exits and self._remaining_walk_steps == 0 and not self._slowwalk_steps:
                 self.record_exits(exits)
             else:
-                self.render_map()
+                self.schedule_render()
 
             if self._slowwalk_expected_room is not None:
                 if target_id != self._slowwalk_expected_room:
+                    expected = self._slowwalk_expected_room
                     self.cancel_slowwalk(clear_highlight=True)
+                    self.on_echo(
+                        f"[SlowWalk] Stopped: arrived at #{target_id} instead of expected #{expected}."
+                    )
                 elif self._slowwalk_steps:
                     self._dispatch_next_slowwalk_step()
                 else:
                     self._slowwalk_expected_room = None
                     self._walk_path_ids.clear()
                     self.render_map(center_on_active=False)
+
 
             return self.active_room_id
 
@@ -615,14 +673,24 @@ class AutoMapPanel(QWidget):
 
     def render_map(self, center_on_active: bool = True) -> None:
         if self.map_db is None or self.active_room_id is None:
+            self.lbl_location.setText("Zone: —  Room: —")
+            self.lbl_location.setToolTip("")
             self.canvas.render_level([], [], None)
             return
         active_room = self.map_db.get_room(self.active_room_id)
         if active_room is None:
+            self.lbl_location.setText("Zone: —  Room: —")
+            self.lbl_location.setToolTip("")
             self.canvas.render_level([], [], None)
             return
         z = int(active_room["Z"])
         self.lbl_z_level.setText(f"Z: {z}")
+        if not self._slowwalk_steps:
+            zone_name = str(active_room["ZoneName"] or "—")
+            room_name = str(active_room["RoomName"] or "—")
+            loc_text = f"Zone: {zone_name} | Room: {room_name}"
+            self.lbl_location.setText(loc_text)
+            self.lbl_location.setToolTip(f"{loc_text} (#{self.active_room_id})")
         zone_id = int(active_room["ZoneID"])
         rooms = self.map_db.get_rooms_on_level(z, zone_id=zone_id)
         exits = self.map_db.get_exits_for_rooms([int(r["ObjID"]) for r in rooms])
@@ -633,6 +701,7 @@ class AutoMapPanel(QWidget):
             center_on_active=center_on_active,
             path_room_ids=self._walk_path_ids,
         )
+
 
     def get_map_variables(self) -> dict[str, object]:
         return self.commands.get_map_variables()

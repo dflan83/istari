@@ -25,19 +25,19 @@ class ModeToggle(QAbstractButton):
         super().__init__(parent)
         self.setCheckable(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setText("Map Mode: Follow")
+        self.setText("Follow")
         self.toggled.connect(self._update_label)
 
     def _update_label(self, checked: bool) -> None:
-        self.setText("Map Mode: Create" if checked else "Map Mode: Follow")
+        self.setText("Create" if checked else "Follow")
         self.updateGeometry()
         self.update()
 
     def sizeHint(self) -> QSize:
         fm = self.fontMetrics()
         w = max(
-            fm.horizontalAdvance("Map Mode: Follow"),
-            fm.horizontalAdvance("Map Mode: Create"),
+            fm.horizontalAdvance("Follow"),
+            fm.horizontalAdvance("Create"),
         )
         return QSize(34 + 6 + w + 16, 26)
 
