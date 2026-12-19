@@ -152,12 +152,39 @@ class MapCommandHandler:
             return True, "[Map] No active current room."
 
         if cmd == "#delroom":
-            target_id = cur_id
-            if tokens:
-                raw_id = tokens[0].lstrip("#")
-                if not raw_id.isdigit():
-                    return True, "[Map] Usage: #delroom [obj_id]"
-                target_id = int(raw_id)
+            if not tokens:
+                return True, "[Map] Usage: #delroom {obj_id | dir | room_id}"
+
+            raw_arg = tokens[0].strip()
+            raw_num = raw_arg.lstrip("#")
+            canon_dir = CANONICAL_DIRS.get(raw_arg.lower())
+            target_id: int | None = None
+
+            if raw_num.isdigit():
+                target_id = int(raw_num)
+            elif canon_dir is not None and canon_dir in REVERSE_DIRS:
+                target_id = db.get_linked_exit_target(cur_id, canon_dir)
+                if target_id is None:
+                    return True, f"[Map] No linked room to the '{canon_dir}'."
+            else:
+                pf = Pathfinder(db)
+                tid, err = pf.resolve_target(
+                    raw_arg, active_zone_id=self.panel.active_zone_id
+                )
+                if tid is None:
+                    return True, f"[Map] {err}"
+                # Ensure it matched an explicit RoomID tag rather than a fuzzy room name
+                room_check = db.get_room(tid)
+                if (
+                    room_check is None
+                    or str(room_check["RoomID"] or "").lower() != raw_arg.lower()
+                ):
+                    return (
+                        True,
+                        f"[Map] No room found with RoomID '{raw_arg}'.",
+                    )
+                target_id = tid
+
             neighbors = [
                 int(e["ToID"])
                 for e in db.get_exits_for_rooms([target_id])
@@ -174,6 +201,8 @@ class MapCommandHandler:
                         self.panel.active_zone_id = int(nr["ZoneID"])
             self.panel.render_map()
             return True, f"[Map] Deleted room #{target_id}."
+
+
         if cmd == "#roomid":
             if not tokens:
                 room = db.get_room(cur_id)
