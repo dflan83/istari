@@ -7,7 +7,6 @@ import argparse
 from collections import deque
 from pathlib import Path
 import sqlite3
-import statistics
 import sys
 
 _HERE = Path(__file__).resolve()
@@ -30,80 +29,36 @@ def _decode_text(raw: bytes) -> str:
         return raw.decode("cp1252", errors="replace")
 
 
-def _detect_zone_grid_scales(
-    src: sqlite3.Connection, explicit_scale: float | None
-) -> tuple[dict[int, tuple[float, float]], tuple[float, float]]:
-    if explicit_scale is not None and explicit_scale > 0:
-        return {}, (explicit_scale, explicit_scale)
+def _build_zone_rank_maps(
+    rows: list[sqlite3.Row],
+) -> tuple[
+    dict[int, dict[float, int]],
+    dict[int, dict[float, int]],
+    dict[int, dict[float, int]],
+]:
+    """Map each zone's sorted distinct raw X, Y, Z values to clean integer indices."""
+    xs_by_zone: dict[int, set[float]] = {}
+    ys_by_zone: dict[int, set[float]] = {}
+    zs_by_zone: dict[int, set[float]] = {}
 
-    zone_dxs: dict[int, list[float]] = {}
-    zone_dys: dict[int, list[float]] = {}
-    all_dxs: list[float] = []
-    all_dys: list[float] = []
+    for row in rows:
+        zid = int(row["ZoneID"]) if row["ZoneID"] is not None else -1
+        xs_by_zone.setdefault(zid, set()).add(float(row["X"] or 0))
+        ys_by_zone.setdefault(zid, set()).add(float(row["Y"] or 0))
+        zs_by_zone.setdefault(zid, set()).add(float(row["Z"] or 0))
 
-    try:
-        for r in src.execute(
-            """
-            SELECT a.ZoneID AS zid, ABS(b.X - a.X) AS dx
-            FROM ExitTbl e
-            JOIN ObjectTbl a ON a.ObjId = e.FromID
-            JOIN ObjectTbl b ON b.ObjId = e.ToID
-            WHERE a.ZoneID = b.ZoneID AND ABS(b.X - a.X) > 0 AND a.Y = b.Y
-            """
-        ):
-            zid = int(r["zid"])
-            val = float(r["dx"])
-            zone_dxs.setdefault(zid, []).append(val)
-            all_dxs.append(val)
+    x_maps: dict[int, dict[float, int]] = {}
+    y_maps: dict[int, dict[float, int]] = {}
+    z_maps: dict[int, dict[float, int]] = {}
 
-        for r in src.execute(
-            """
-            SELECT a.ZoneID AS zid, ABS(b.Y - a.Y) AS dy
-            FROM ExitTbl e
-            JOIN ObjectTbl a ON a.ObjId = e.FromID
-            JOIN ObjectTbl b ON b.ObjId = e.ToID
-            WHERE a.ZoneID = b.ZoneID AND ABS(b.Y - a.Y) > 0 AND a.X = b.X
-            """
-        ):
-            zid = int(r["zid"])
-            val = float(r["dy"])
-            zone_dys.setdefault(zid, []).append(val)
-            all_dys.append(val)
-    except sqlite3.Error:
-        pass
-
-    default_x = statistics.median(all_dxs) if all_dxs else 240.0
-    default_y = statistics.median(all_dys) if all_dys else 240.0
-
-    per_zone: dict[int, tuple[float, float]] = {}
-    for zid in set(zone_dxs) | set(zone_dys):
-        sx = statistics.median(zone_dxs[zid]) if zid in zone_dxs else default_x
-        sy = statistics.median(zone_dys[zid]) if zid in zone_dys else default_y
-        per_zone[zid] = (sx, sy)
-
-    return per_zone, (default_x, default_y)
-
-
-def _detect_z_scale(
-    src: sqlite3.Connection, explicit_scale: float | None
-) -> float:
-    if explicit_scale is not None and explicit_scale > 0:
-        return explicit_scale
-    dzs: list[float] = []
-    try:
-        for r in src.execute(
-            """
-            SELECT ABS(b.Z - a.Z) AS dz
-            FROM ExitTbl e
-            JOIN ObjectTbl a ON a.ObjId = e.FromID
-            JOIN ObjectTbl b ON b.ObjId = e.ToID
-            WHERE a.ZoneID = b.ZoneID AND ABS(b.Z - a.Z) > 0
-            """
-        ):
-            dzs.append(float(r["dz"]))
-    except sqlite3.Error:
-        pass
-    return statistics.median(dzs) if dzs else 1.0
+    for zid in xs_by_zone:
+        sorted_x = sorted(xs_by_zone[zid])
+        sorted_y = sorted(ys_by_zone[zid])
+        sorted_z = sorted(zs_by_zone[zid])
+        x_maps[zid] = {val: idx for idx, val in enumerate(sorted_x)}
+        y_maps[zid] = {val: idx for idx, val in enumerate(sorted_y)}
+        z_maps[zid] = {val: idx for idx, val in enumerate(sorted_z)}
+    return x_maps, y_maps, z_maps
 
 
 def _propagate_vertical_z(dst: MapDB) -> None:
@@ -225,9 +180,13 @@ def import_cmud_dbm(
     src.row_factory = sqlite3.Row
     dst = MapDB(dbi_path)
 
-    stats = {"zones": 0, "rooms": 0, "exits": 0, "notes": 0, "skipped_deleted": 0}
-    zone_scales, default_scale = _detect_zone_grid_scales(src, grid_scale)
-    z_scale = _detect_z_scale(src, grid_scale)
+    stats = {
+        "zones": 0,
+        "rooms": 0,
+        "exits": 0,
+        "notes": 0,
+        "skipped_deleted": 0,
+    }
     dir_map = _load_dir_map(src)
     notes_map = _load_notes(src)
     favs_map = _load_favorites(src)
@@ -242,14 +201,19 @@ def import_cmud_dbm(
 
         default_zone_id = dst.ensure_zone("Imported")
 
-        # 2. Import Rooms from ObjectTbl
-        imported_room_ids: set[int] = set()
+        # 2. Filter and rank-map room coordinates per zone
+        active_rows: list[sqlite3.Row] = []
         for row in src.execute("SELECT * FROM ObjectTbl ORDER BY ObjId"):
             deleted_val = str(row["Deleted"] or "").strip().lower()
             if not include_deleted and deleted_val not in ("", "0", "false", "f", "no", "n"):
                 stats["skipped_deleted"] += 1
                 continue
+            active_rows.append(row)
 
+        x_maps, y_maps, z_maps = _build_zone_rank_maps(active_rows)
+
+        imported_room_ids: set[int] = set()
+        for row in active_rows:
             obj_id = int(row["ObjId"])
             old_zid = int(row["ZoneID"]) if row["ZoneID"] is not None else -1
             zone_id = zone_id_map.get(old_zid, default_zone_id)
@@ -257,10 +221,18 @@ def import_cmud_dbm(
             room_name = str(row["Name"] or "").strip() or f"Room #{obj_id}"
             room_tag = str(row["IDName"] or "").strip() or favs_map.get(obj_id, "")
 
-            scale_x, scale_y = zone_scales.get(old_zid, default_scale)
-            grid_x = round(float(row["X"] or 0) / scale_x)
-            grid_y = -round(float(row["Y"] or 0) / scale_y)
-            grid_z = round(float(row["Z"] or 0) / z_scale)
+            raw_x = float(row["X"] or 0)
+            raw_y = float(row["Y"] or 0)
+            raw_z = float(row["Z"] or 0)
+
+            if grid_scale is not None and grid_scale > 0:
+                grid_x = round(raw_x / grid_scale)
+                grid_y = -round(raw_y / grid_scale)
+                grid_z = round(raw_z / grid_scale)
+            else:
+                grid_x = x_maps[old_zid][raw_x]
+                grid_y = -y_maps[old_zid][raw_y]
+                grid_z = z_maps[old_zid][raw_z]
 
             room_cost = float(row["Cost"] or 0.0)
             enabled_val = str(row["Enabled"] if row["Enabled"] is not None else "1").strip().lower()
@@ -367,7 +339,7 @@ def main() -> None:
         "--grid-scale",
         type=float,
         default=None,
-        help="Override coordinate divisor (default: auto-detected from ExitTbl)",
+        help="Optional fixed coordinate divisor (default: rank-compressed per zone)",
     )
     parser.add_argument(
         "--include-deleted",
