@@ -836,10 +836,27 @@ class MapDB:
         placeholders = ",".join("?" for _ in room_ids)
         return self.conn.execute(
             f"""
-            SELECT ExitID, FromID, ToID, Dir, ExitCommand, ExitType, ExitCost
-            FROM ExitTbl
-            WHERE FromID IN ({placeholders})
-            ORDER BY ExitID
+            SELECT
+                e.ExitID,
+                e.FromID,
+                e.ToID,
+                e.Dir,
+                e.ExitCommand,
+                e.ExitType,
+                e.ExitCost,
+                dest.ZoneID AS DestZoneID,
+                CASE
+                    WHEN e.ToID IS NOT NULL AND EXISTS (
+                        SELECT 1 FROM ExitTbl rev
+                        WHERE rev.FromID = e.ToID AND rev.ToID = e.FromID
+                    ) THEN 1
+                    ELSE 0
+                END AS IsTwoWay
+            FROM ExitTbl e
+            LEFT JOIN ObjectTbl dest ON dest.ObjID = e.ToID
+            WHERE e.FromID IN ({placeholders})
+            ORDER BY e.ExitID
             """,
             [int(rid) for rid in room_ids],
         ).fetchall()
+

@@ -6,6 +6,7 @@ from PySide6.QtGui import (
     QLinearGradient,
     QPainter,
     QPen,
+    QPolygonF,
 )
 from PySide6.QtWidgets import (
     QGraphicsScene,
@@ -48,6 +49,116 @@ class MapCanvas(QGraphicsView):
         if isinstance(value, QPointF):
             self.centerOn(value)
 
+    def _add_vertical_indicator(
+        self,
+        cx: float,
+        cy: float,
+        direction: str,
+        ex,
+        room_zone_id: int,
+        obj_id: int,
+        tooltip: str,
+    ) -> None:
+        """Draw a corner chevron for two-way/unlinked, or a stemmed arrow for one-way."""
+        half = self.ROOM_SIZE / 2.0
+        pad = 1.6
+        to_id = ex["ToID"]
+        keys = ex.keys() if hasattr(ex, "keys") else ()
+        is_two_way = bool(ex["IsTwoWay"]) if "IsTwoWay" in keys else True
+        dest_zone = ex["DestZoneID"] if "DestZoneID" in keys else None
+        is_cross_zone = (
+            to_id is not None
+            and dest_zone is not None
+            and int(dest_zone) != room_zone_id
+        )
+        is_one_way = to_id is not None and not is_two_way
+
+        if is_one_way:
+            head_w = 8.0
+            head_h = 4.6
+            stem_w = 2.6
+            stem_h = 3.8
+            half_head = head_w / 2.0
+            half_stem = stem_w / 2.0
+
+            if direction == "u":
+                mid_x = cx + half - pad - half_head
+                top_y = cy - half + pad
+                neck_y = top_y + head_h
+                bot_y = neck_y + stem_h
+                poly = QPolygonF(
+                    [
+                        QPointF(mid_x, top_y),
+                        QPointF(mid_x + half_head, neck_y),
+                        QPointF(mid_x + half_stem, neck_y),
+                        QPointF(mid_x + half_stem, bot_y),
+                        QPointF(mid_x - half_stem, bot_y),
+                        QPointF(mid_x - half_stem, neck_y),
+                        QPointF(mid_x - half_head, neck_y),
+                    ]
+                )
+            else:
+                mid_x = cx - half + pad + half_head
+                bot_y = cy + half - pad
+                neck_y = bot_y - head_h
+                top_y = neck_y - stem_h
+                poly = QPolygonF(
+                    [
+                        QPointF(mid_x, bot_y),
+                        QPointF(mid_x + half_head, neck_y),
+                        QPointF(mid_x + half_stem, neck_y),
+                        QPointF(mid_x + half_stem, top_y),
+                        QPointF(mid_x - half_stem, top_y),
+                        QPointF(mid_x - half_stem, neck_y),
+                        QPointF(mid_x - half_head, neck_y),
+                    ]
+                )
+
+            border_color = QColor("#58A6FF") if is_cross_zone else QColor("#E9D5FF")
+            pen = QPen(border_color, 1.1 if is_cross_zone else 0.8)
+            pen.setJoinStyle(Qt.PenJoinStyle.MiterJoin)
+            brush = QBrush(QColor("#9333EA"))
+        else:
+            tri_w = 8.0
+            tri_h = 6.2
+            if direction == "u":
+                right = cx + half - pad
+                top = cy - half + pad
+                poly = QPolygonF(
+                    [
+                        QPointF(right - tri_w, top + tri_h),
+                        QPointF(right, top + tri_h),
+                        QPointF(right - tri_w / 2.0, top),
+                    ]
+                )
+            else:
+                left = cx - half + pad
+                bottom = cy + half - pad
+                poly = QPolygonF(
+                    [
+                        QPointF(left, bottom - tri_h),
+                        QPointF(left + tri_w, bottom - tri_h),
+                        QPointF(left + tri_w / 2.0, bottom),
+                    ]
+                )
+
+            if to_id is None:
+                pen = QPen(QColor("#D4AF37"), 1.3)
+                pen.setJoinStyle(Qt.PenJoinStyle.MiterJoin)
+                brush = QBrush(Qt.BrushStyle.NoBrush)
+            elif is_cross_zone:
+                pen = QPen(QColor("#58A6FF"), 1.3)
+                pen.setJoinStyle(Qt.PenJoinStyle.MiterJoin)
+                brush = QBrush(QColor("#E6EDF3"))
+            else:
+                pen = QPen(Qt.PenStyle.NoPen)
+                brush = QBrush(QColor("#E6EDF3"))
+
+        item = self._scene.addPolygon(poly, pen, brush)
+        item.setZValue(9)
+        item.setData(0, obj_id)
+        item.setToolTip(tooltip)
+
     def smooth_center_on(self, cx: float, cy: float, *, animate: bool = True) -> None:
         target = QPointF(cx, cy)
         if not animate or not self._has_centered:
@@ -62,7 +173,6 @@ class MapCanvas(QGraphicsView):
         self._cam_anim.setStartValue(current)
         self._cam_anim.setEndValue(target)
         self._cam_anim.start()
-
 
     def mouseDoubleClickEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
@@ -157,6 +267,7 @@ class MapCanvas(QGraphicsView):
             event.accept()
             return
         super().mouseReleaseEvent(event)
+
     def contextMenuEvent(self, event) -> None:
         scene_pos = self.mapToScene(event.pos())
         for item in self._scene.items(scene_pos):
@@ -190,7 +301,6 @@ class MapCanvas(QGraphicsView):
                 event.accept()
                 return
         super().contextMenuEvent(event)
-
     def render_level(
         self,
         rooms: list,
@@ -226,11 +336,18 @@ class MapCanvas(QGraphicsView):
         exit_pen = QPen(QColor("#8B949E"), 2.0)
         stub_pen = QPen(QColor("#D4AF37"), 1.5)
         gap = self.GRID_STEP - self.ROOM_SIZE
+        vertical_exits: dict[int, dict[str, object]] = {}
 
         for ex in exits:
             from_id = int(ex["FromID"])
             if from_id not in centers:
                 continue
+
+            direction = CANONICAL_DIRS.get(str(ex["Dir"]).lower())
+            if direction in ("u", "d"):
+                vertical_exits.setdefault(from_id, {})[direction] = ex
+                continue
+
             x1, y1 = centers[from_id]
             to_id = ex["ToID"]
             if to_id is not None and int(to_id) in centers:
@@ -238,29 +355,19 @@ class MapCanvas(QGraphicsView):
                 self._scene.addLine(x1, y1, x2, y2, exit_pen)
                 continue
 
-            direction = CANONICAL_DIRS.get(str(ex["Dir"]).lower())
-            if direction is None:
+            if direction is None or direction not in DIR_OFFSETS:
                 continue
 
+            dx, dy = DIR_OFFSETS[direction]
             if to_id is not None:
-                if direction in DIR_OFFSETS:
-                    dx, dy = DIR_OFFSETS[direction]
-                    sx, sy = x1 + dx * half, y1 + dy * half
-                    tx, ty = sx + dx * gap, sy + dy * gap
-                elif direction in ("u", "d"):
-                    sx = x1 + (half - 4 if direction == "u" else -half + 4)
-                    sy = y1 + (-half + 4 if direction == "u" else half - 4)
-                    tx = sx
-                    ty = sy - gap if direction == "u" else sy + gap
-                else:
-                    continue
+                sx, sy = x1 + dx * half, y1 + dy * half
+                tx, ty = sx + dx * gap, sy + dy * gap
                 grad = QLinearGradient(sx, sy, tx, ty)
                 grad.setColorAt(0.0, QColor("#58A6FF"))
                 grad.setColorAt(0.4, QColor(88, 166, 255, 190))
                 grad.setColorAt(1.0, QColor(88, 166, 255, 25))
                 self._scene.addLine(sx, sy, tx, ty, QPen(QBrush(grad), 2.5))
-            elif direction in DIR_OFFSETS:
-                dx, dy = DIR_OFFSETS[direction]
+            else:
                 tip_dist = self.GRID_STEP * 0.44
                 self._scene.addLine(
                     x1 + dx * half,
@@ -269,10 +376,6 @@ class MapCanvas(QGraphicsView):
                     y1 + dy * tip_dist,
                     stub_pen,
                 )
-            elif direction in ("u", "d"):
-                sx = x1 + (half - 4 if direction == "u" else -half + 4)
-                sy = y1 + (-half + 4 if direction == "u" else half - 4)
-                self._scene.addLine(sx, sy - 3.5, sx, sy + 3.5, stub_pen)
 
         room_pen = QPen(QColor("#C9D1D9"), 1.5)
         path_pen = QPen(QColor("#58A6FF"), 2.2)
@@ -284,6 +387,7 @@ class MapCanvas(QGraphicsView):
 
         for room in rooms:
             obj_id = int(room["ObjID"])
+            room_zone_id = int(room["ZoneID"])
             cx, cy = centers[obj_id]
             is_active = obj_id == active_room_id
             is_path = obj_id in highlighted
@@ -299,9 +403,23 @@ class MapCanvas(QGraphicsView):
             )
             rect_item.setData(0, obj_id)
             tag_line = f" [{room['RoomID']}]" if room["RoomID"] else ""
-            rect_item.setToolTip(
-                f"#{obj_id}{tag_line}: {room['RoomName']}\n{room['ZoneName']}"
-            )
+            tooltip = f"#{obj_id}{tag_line}: {room['RoomName']}\n{room['ZoneName']}"
+            rect_item.setToolTip(tooltip)
+
+            room_verts = vertical_exits.get(obj_id)
+            if room_verts:
+                for v_dir in ("u", "d"):
+                    if v_dir in room_verts:
+                        self._add_vertical_indicator(
+                            cx,
+                            cy,
+                            v_dir,
+                            room_verts[v_dir],
+                            room_zone_id,
+                            obj_id,
+                            tooltip,
+                        )
+
             if is_active:
                 rect_item.setZValue(8)
                 marker_r = 5.0
@@ -320,5 +438,3 @@ class MapCanvas(QGraphicsView):
                     self.smooth_center_on(cx, cy, animate=True)
             elif is_path:
                 rect_item.setZValue(5)
-
-
