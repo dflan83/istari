@@ -1,5 +1,5 @@
 from collections.abc import Callable
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEasingCurve, QPointF, QRectF, Qt, QVariantAnimation
 from PySide6.QtGui import (
     QBrush,
     QColor,
@@ -38,6 +38,31 @@ class MapCanvas(QGraphicsView):
         self._drag_room_id: int | None = None
         self._drag_start_grid: tuple[int, int] | None = None
         self._drag_ghost = None
+        self._has_centered: bool = False
+        self._cam_anim = QVariantAnimation(self)
+        self._cam_anim.setDuration(140)
+        self._cam_anim.setEasingCurve(QEasingCurve.Type.OutQuad)
+        self._cam_anim.valueChanged.connect(self._on_cam_step)
+
+    def _on_cam_step(self, value) -> None:
+        if isinstance(value, QPointF):
+            self.centerOn(value)
+
+    def smooth_center_on(self, cx: float, cy: float, *, animate: bool = True) -> None:
+        target = QPointF(cx, cy)
+        if not animate or not self._has_centered:
+            self._cam_anim.stop()
+            self.centerOn(target)
+            self._has_centered = True
+            return
+        current = self.mapToScene(self.viewport().rect().center())
+        if (current - target).manhattanLength() < 1.0:
+            return
+        self._cam_anim.stop()
+        self._cam_anim.setStartValue(current)
+        self._cam_anim.setEndValue(target)
+        self._cam_anim.start()
+
 
     def mouseDoubleClickEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
@@ -186,6 +211,18 @@ class MapCanvas(QGraphicsView):
             cy = -int(room["Y"]) * self.GRID_STEP
             centers[obj_id] = (cx, cy)
 
+        xs = [pt[0] for pt in centers.values()]
+        ys = [pt[1] for pt in centers.values()]
+        pad = 2000.0
+        self._scene.setSceneRect(
+            QRectF(
+                min(xs) - pad,
+                min(ys) - pad,
+                (max(xs) - min(xs)) + pad * 2.0,
+                (max(ys) - min(ys)) + pad * 2.0,
+            )
+        )
+
         exit_pen = QPen(QColor("#8B949E"), 2.0)
         stub_pen = QPen(QColor("#D4AF37"), 1.5)
         gap = self.GRID_STEP - self.ROOM_SIZE
@@ -266,6 +303,7 @@ class MapCanvas(QGraphicsView):
                 f"#{obj_id}{tag_line}: {room['RoomName']}\n{room['ZoneName']}"
             )
             if is_active:
+                rect_item.setZValue(8)
                 marker_r = 5.0
                 player_pen = QPen(QColor("#181A1F"), 1.2)
                 player_brush = QBrush(QColor("#3B82F6"))
@@ -279,4 +317,8 @@ class MapCanvas(QGraphicsView):
                 )
                 marker.setZValue(10)
                 if center_on_active:
-                    self.centerOn(cx, cy)
+                    self.smooth_center_on(cx, cy, animate=True)
+            elif is_path:
+                rect_item.setZValue(5)
+
+

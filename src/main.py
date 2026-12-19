@@ -357,6 +357,7 @@ class MudClient(QMainWindow):
         self._login_char = ""
         self._login_password = ""
         self._login_stage = "idle"
+        
     def initUI(self):
         self.setWindowTitle(f"Istari - {self.host}:{self.port}")
         self.setGeometry(100, 100, 760, 520)
@@ -476,6 +477,7 @@ class MudClient(QMainWindow):
         self.autoMapPanel.send_command = self.commandEntered.emit
         self.commandEntered.connect(self.autoMapPanel.queue_command)
         self.cmd_parser.walk_handler = self.autoMapPanel.walk_to
+        self.autoMapPanel.on_echo = lambda msg: self._echoLine(msg, self.theme.echo)
         self.cmd_parser.stop_handler = self.autoMapPanel.stop_walk
         self.cmd_parser.map_handler = self.autoMapPanel.handle_command
         self.cmd_parser.move_translator = self.autoMapPanel.resolve_move_command

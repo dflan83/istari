@@ -231,7 +231,7 @@ class MxpParser:
                 i += 1
                 continue
 
-            if ch == "<" and self._mode in (0, 1):
+            if ch == "<" and self._mode in (0, 1) or (self._in_room_short and data[i : i + 4].lower() == "</z"):
                 close = _find_tag_end(data, i + 1)
                 if close == -1:
                     self._buf = data[i:]
