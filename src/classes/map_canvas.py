@@ -31,7 +31,9 @@ class MapCanvas(QGraphicsView):
         self.setScene(self._scene)
         self.setRenderHint(QPainter.RenderHint.Antialiasing)
         self.setBackgroundBrush(QBrush(QColor("#181A1F")))
-        self.setViewportUpdateMode(QGraphicsView.ViewportUpdateMode.MinimalViewportUpdate)
+        self.setViewportUpdateMode(
+            QGraphicsView.ViewportUpdateMode.MinimalViewportUpdate
+        )
         self.can_edit: Callable[[], bool] = lambda: False
         self.snap_to_grid: Callable[[], bool] = lambda: True
         self.on_room_clicked: Callable[[int], None] = lambda _obj_id: None
@@ -47,6 +49,7 @@ class MapCanvas(QGraphicsView):
         self._room_items: dict[int, QGraphicsRectItem] = {}
         self._path_room_ids: set[int] = set()
         self._active_room_id: int | None = None
+        self._window_center: tuple[int, int] | None = None
         self._player_marker: QGraphicsEllipseItem | None = None
         self._cam_anim = QVariantAnimation(self)
         self._cam_anim.setDuration(140)
@@ -57,6 +60,29 @@ class MapCanvas(QGraphicsView):
         if isinstance(value, QPointF):
             self.centerOn(value)
 
+    def set_path_highlight(self, path_room_ids: set[int] | None) -> None:
+        """Update path highlight styling in-place without rebuilding the scene."""
+        new_ids = set(path_room_ids) if path_room_ids else set()
+        changed = (self._path_room_ids ^ new_ids) - {self._active_room_id}
+        self._path_room_ids = new_ids
+
+        normal_pen = QPen(QColor("#C9D1D9"), 1.5)
+        normal_brush = QBrush(QColor("#2B303A"))
+        path_pen = QPen(QColor("#58A6FF"), 2.2)
+        path_brush = QBrush(QColor("#243447"))
+
+        for obj_id in changed:
+            rect = self._room_items.get(obj_id)
+            if rect is None:
+                continue
+            if obj_id in new_ids:
+                rect.setPen(path_pen)
+                rect.setBrush(path_brush)
+                rect.setZValue(5)
+            else:
+                rect.setPen(normal_pen)
+                rect.setBrush(normal_brush)
+                rect.setZValue(0)
     def move_active_marker(
         self,
         new_active_id: int,
@@ -65,6 +91,11 @@ class MapCanvas(QGraphicsView):
         center_on_active: bool = True,
     ) -> bool:
         """Fast-path marker move on the already-rendered level without rebuilding scene."""
+        if self._window_center is not None:
+            wx, wy = self._window_center
+            if abs(grid_x - wx) > 25 or abs(grid_y - wy) > 25:
+                return False
+
         new_rect = self._room_items.get(new_active_id)
         if new_rect is None:
             return False
@@ -115,6 +146,7 @@ class MapCanvas(QGraphicsView):
         if center_on_active:
             self.smooth_center_on(cx, cy, animate=True)
         return True
+
     def _add_vertical_indicator(
         self,
         cx: float,
@@ -179,7 +211,6 @@ class MapCanvas(QGraphicsView):
                         QPointF(mid_x - half_head, neck_y),
                     ]
                 )
-
             border_color = QColor("#58A6FF") if is_cross_zone else QColor("#E9D5FF")
             pen = QPen(border_color, 1.1 if is_cross_zone else 0.8)
             pen.setJoinStyle(Qt.PenJoinStyle.MiterJoin)
@@ -274,12 +305,8 @@ class MapCanvas(QGraphicsView):
             event.accept()
             return
         super().mouseMoveEvent(event)
-
     def mousePressEvent(self, event) -> None:
-        if (
-            event.button() == Qt.MouseButton.LeftButton
-            and self.can_edit()
-        ):
+        if event.button() == Qt.MouseButton.LeftButton and self.can_edit():
             scene_pos = self.mapToScene(event.position().toPoint())
             for item in self._scene.items(scene_pos):
                 obj_id = item.data(0)
@@ -367,7 +394,6 @@ class MapCanvas(QGraphicsView):
                 event.accept()
                 return
         super().contextMenuEvent(event)
-
     def render_level(
         self,
         rooms: list,
@@ -381,9 +407,30 @@ class MapCanvas(QGraphicsView):
         self._room_items.clear()
         self._player_marker = None
         self._active_room_id = active_room_id
+        self._window_center = None
         self._path_room_ids = set(path_room_ids) if path_room_ids else set()
         if not rooms:
             return
+
+        if active_room_id is not None and len(rooms) > 400:
+            active_coords = next(
+                (
+                    (int(r["X"]), int(r["Y"]))
+                    for r in rooms
+                    if int(r["ObjID"]) == active_room_id
+                ),
+                None,
+            )
+            if active_coords is not None:
+                ax, ay = active_coords
+                self._window_center = (ax, ay)
+                window = 55
+                rooms = [
+                    r
+                    for r in rooms
+                    if abs(int(r["X"]) - ax) <= window
+                    and abs(int(r["Y"]) - ay) <= window
+                ]
 
         half = self.ROOM_SIZE / 2.0
         centers: dict[int, tuple[float, float]] = {}
@@ -521,4 +568,3 @@ class MapCanvas(QGraphicsView):
                     self.smooth_center_on(cx, cy, animate=True)
             elif is_path:
                 rect_item.setZValue(5)
-

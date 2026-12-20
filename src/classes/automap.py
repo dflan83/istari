@@ -468,7 +468,7 @@ class AutoMapPanel(QWidget):
             self._rendered_z = None
             self.lbl_location.setText("Zone: —  Room: —")
             self.lbl_location.setToolTip("")
-            self.canvas.render_level([], [], None)
+            self.canvas.render_level(list(), list(), None)
             return
         active_room = self.map_db.get_room(self.active_room_id)
         if active_room is None:
@@ -476,7 +476,7 @@ class AutoMapPanel(QWidget):
             self._rendered_z = None
             self.lbl_location.setText("Zone: —  Room: —")
             self.lbl_location.setToolTip("")
-            self.canvas.render_level([], [], None)
+            self.canvas.render_level(list(), list(), None)
             return
         z = int(active_room["Z"])
         zone_id = int(active_room["ZoneID"])
@@ -493,14 +493,16 @@ class AutoMapPanel(QWidget):
             and self._rendered_zone_id == zone_id
             and self._rendered_z == z
             and hasattr(self.canvas, "move_active_marker")
-            and self.canvas.move_active_marker(
+        ):
+            if hasattr(self.canvas, "set_path_highlight"):
+                self.canvas.set_path_highlight(self.mover.walk_path_ids)
+            if self.canvas.move_active_marker(
                 self.active_room_id,
                 int(active_room["X"]),
                 int(active_room["Y"]),
                 center_on_active=center_on_active,
-            )
-        ):
-            return
+            ):
+                return
 
         self._rendered_zone_id = zone_id
         self._rendered_z = z
@@ -513,6 +515,7 @@ class AutoMapPanel(QWidget):
             center_on_active=center_on_active,
             path_room_ids=self.mover.walk_path_ids,
         )
+
 
     def get_map_variables(self) -> dict[str, object]:
         return self.commands.get_map_variables()
