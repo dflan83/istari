@@ -43,6 +43,7 @@ from src.classes.classes import ClassManager, parse_args
 from src.classes.cmdparser import CmdParser
 from src.classes.history import HistoryLineEdit
 from src.classes.telnet import MudThread
+from src.classes.paths import PathManager
 from src.classes.theme import DARK_SLATE, THEMES, Theme
 from src.classes.timers import TimerManager
 from src.classes.trigger import TriggerManager
@@ -263,12 +264,19 @@ class MudClient(QMainWindow):
         self.room_exits: dict[str, str] = {}
 
         self._load_script_managers(aliases_dir)
+        self.paths = PathManager(
+            variables=self.variables,
+            send_command=self._dispatch_path_step,
+            parent=self,
+        )
+        self.commandEntered.connect(self.paths.record_outgoing_command)
         self.cmd_parser = CmdParser(
             self.aliases,
             classes=self.classes,
             triggers=self.triggers,
             variables=self.variables,
             timers=self.timers,
+            paths=self.paths,
             connect_handler=self.handle_connect,
             disconnect_handler=self.handle_disconnect,
             clear_handler=self.clearOutput,
@@ -293,6 +301,12 @@ class MudClient(QMainWindow):
                 self._echoLine(feedback, self.theme.echo)
             for cmd in to_send:
                 self.commandEntered.emit(cmd)
+
+    def _dispatch_path_step(self, cmd: str) -> None:
+        if hasattr(self, "autoMapPanel"):
+            cmd = self.autoMapPanel.resolve_move_command(cmd)
+        self.commandEntered.emit(cmd)
+
 
     def _echoHelp(self, raw_cmd: str = "#help"):
         hm = self.cmd_parser.help_manager
@@ -484,6 +498,7 @@ class MudClient(QMainWindow):
         leftLayout.addLayout(inputRow)
 
         self.autoMapPanel = AutoMapPanel(self)
+        self.paths.resolve_direction = self.autoMapPanel.mover.resolve_direction
         self.autoMapPanel.send_command = self.commandEntered.emit
         self.commandEntered.connect(self.autoMapPanel.queue_command)
         self.cmd_parser.walk_handler = self.autoMapPanel.walk_to
@@ -585,6 +600,9 @@ class MudClient(QMainWindow):
             on_unclass=self.timers.unclass_group,
             on_delclass=self.timers.delete_group,
         )
+        if hasattr(self, "paths"):
+            self.paths.variables = self.variables
+        
         if hasattr(self, "cmd_parser"):
             self.cmd_parser.classes = self.classes
             self.cmd_parser.aliases = self.aliases

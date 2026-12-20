@@ -1,9 +1,9 @@
 import re
 from typing import Any
-
 from src.classes.alias import AliasManager, _split_top_level as split_commands
 from src.classes.classes import ClassManager, parse_args
 from src.classes.expr import ExprError, ExprEvaluator
+from src.classes.paths import PathManager
 from src.classes.timers import TimerManager
 from src.classes.trigger import TriggerManager
 from src.classes.variables import VariableManager, format_typed_value
@@ -21,6 +21,7 @@ _DEFER_EXPANSION_PREFIXES = (
     "#loop ",
     "#forall ",
     "#while ",
+    "#path ",
 )
 
 MAX_LOOP_ITERS = 1000
@@ -37,6 +38,7 @@ class CmdParser:
         triggers: TriggerManager | None = None,
         variables: VariableManager | None = None,
         timers: TimerManager | None = None,
+        paths: PathManager | None = None,
         walk_handler=None,
         map_handler=None,
         stop_handler=None,
@@ -53,6 +55,7 @@ class CmdParser:
         self.classes = classes
         self.triggers = triggers
         self.timers = timers
+        self.paths = paths
         self.variables = variables
         self.walk_handler = walk_handler
         self.map_handler = map_handler
@@ -222,11 +225,25 @@ class CmdParser:
             _ok, feedback = self.connect_handler(args)
             return feedback, []
 
-        if self.stop_handler is not None and (
-            lower == "#stop" or lower.startswith("#stop ")
+        if lower == "#stop" or lower.startswith("#stop "):
+            stopped_path = self.paths.stop_run() if self.paths is not None else False
+            if self.stop_handler is not None:
+                _ok, feedback = self.stop_handler()
+                if stopped_path and not _ok:
+                    feedback = "[Path] Stopped active path run."
+                return (feedback if interactive else ""), []
+            if stopped_path:
+                return ("[Path] Stopped active path run." if interactive else ""), []
+
+        if self.paths is not None and (
+            lower == "#path" or lower.startswith("#path ")
         ):
-            _ok, feedback = self.stop_handler()
-            return (feedback if interactive else ""), []
+            handled, feedback, cmds = self.paths.handle_command(
+                stripped, interactive=interactive
+            )
+            if handled:
+                return feedback, cmds
+
 
         if self.walk_handler is not None and (
             lower == "#slowwalk" or lower.startswith("#slowwalk ")
