@@ -167,7 +167,7 @@ class MapCanvas(QGraphicsView):
         """Fast-path marker move on the already-rendered level without rebuilding scene."""
         if self._window_center is not None:
             wx, wy = self._window_center
-            if abs(grid_x - wx) > 30 or abs(grid_y - wy) > 30:
+            if abs(grid_x - wx) > 30 or abs(grid_y - wy) > 14:
                 return False
 
         new_rect = self._room_items.get(new_active_id)
@@ -276,6 +276,31 @@ class MapCanvas(QGraphicsView):
             self._room_custom_styles.pop(obj_id, None)
         rect.setToolTip(f"#{obj_id}: {room_name}\n{zone_name}")
         self._apply_room_style(obj_id)
+        return True
+
+    def add_room_exits_incremental(
+        self, obj_id: int, directions: list[str]
+    ) -> bool:
+        """Draw unlinked cardinal exit stubs for a single newly created room in-place."""
+        rect = self._room_items.get(obj_id)
+        if rect is None:
+            return False
+        cx = rect.rect().center().x()
+        cy = rect.rect().center().y()
+        half = self.ROOM_SIZE / 2.0
+        tip_dist = self.GRID_STEP * 0.44
+        stub_pen = QPen(QColor("#D4AF37"), 1.5)
+        stub_path = QPainterPath()
+
+        for raw_dir in directions:
+            d = CANONICAL_DIRS.get(raw_dir.lower())
+            if d in DIR_OFFSETS:
+                dx, dy = DIR_OFFSETS[d]
+                stub_path.moveTo(cx + dx * half, cy + dy * half)
+                stub_path.lineTo(cx + dx * tip_dist, cy + dy * tip_dist)
+
+        if not stub_path.isEmpty():
+            self._scene.addPath(stub_path, stub_pen)
         return True
 
 
@@ -661,7 +686,7 @@ class MapCanvas(QGraphicsView):
                 ax, ay = active_coords
                 self._window_center = (ax, ay)
                 if len(rooms) > 150:
-                    window = 45
+                    window = 24
                     rooms = [
                         r
                         for r in rooms

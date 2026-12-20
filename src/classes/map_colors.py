@@ -2,6 +2,9 @@ from __future__ import annotations
 
 # ~11-15% opacity (#AARRGGBB — Qt puts Alpha FIRST!) tuned for dark slate backgrounds
 EXACT_TERRAIN_COLORS: dict[str, str] = {
+    # Mirkwood (translucent dark lavender)
+    "mirkwood": "#2c6b21a8",
+    "the mirkwood": "#2c6b21a8",    
     # Plains / Grasslands (fresh light green)
     "the plains": "#204ade80",
     "some grassy plains": "#204ade80",
@@ -44,6 +47,8 @@ EXACT_TERRAIN_COLORS: dict[str, str] = {
 }
 
 KEYWORD_TERRAIN_COLORS: tuple[tuple[str, str], ...] = (
+    ("mirkwood", "#2c6b21a8"),
+    ("grassland", "#1e86efac"),    
     ("grassland", "#1e86efac"),
     ("sandy plain", "#1ea3e635"),
     ("plain", "#204ade80"),
