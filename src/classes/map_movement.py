@@ -67,14 +67,15 @@ class MoveController:
         self.fastwalk_target_id = None
         if clear_highlight and self.walk_path_ids:
             self.walk_path_ids.clear()
-            self.panel.schedule_render(center_on_active=False, force_rebuild=True)
+            self.panel.schedule_render(center_on_active=False, force_rebuild=False)
         return was_active
 
     def finish_fastwalk(self) -> None:
         self.fastwalk_target_id = None
         if self.walk_path_ids:
             self.walk_path_ids.clear()
-            self.panel.schedule_render(center_on_active=False, force_rebuild=True)
+            self.panel.schedule_render(center_on_active=False, force_rebuild=False)
+
 
     def resolve_direction(self, cmd: str) -> str | None:
         low = cmd.strip().lower()
@@ -343,12 +344,13 @@ class MoveController:
         if exits and self.panel.btn_mode.isChecked() and not self.is_speedwalking:
             self.panel.record_exits(exits)
         return self.panel.active_room_id
+
     def _dispatch_next_walk_step(self) -> None:
         if not self.walk_steps:
             self.walk_verify_rooms = False
             if self.walk_path_ids:
                 self.walk_path_ids.clear()
-                self.panel.schedule_render(center_on_active=False, force_rebuild=True)
+                self.panel.schedule_render(center_on_active=False, force_rebuild=False)
             return
 
         move_cmd, _expected_id = self.walk_steps.popleft()
@@ -369,7 +371,7 @@ class MoveController:
             self.walk_verify_rooms = False
             if self.walk_path_ids:
                 self.walk_path_ids.clear()
-                self.panel.schedule_render(center_on_active=False, force_rebuild=True)
+                self.panel.schedule_render(center_on_active=False, force_rebuild=False)
 
     def walk_to(
         self, target: str, safe: bool = False, slow: bool = False
@@ -404,7 +406,7 @@ class MoveController:
                 max(1500, len(result.directions) * 250)
             )
             self._set_active_room(
-                target_id, center=True, render=True, force_rebuild=True
+                target_id, center=True, render=True, force_rebuild=False
             )
 
             self._suppress_queue = True
@@ -425,6 +427,6 @@ class MoveController:
             next_id = room_ids[idx + 1] if idx + 1 < len(room_ids) else target_id
             self.walk_steps.append((move_cmd, next_id))
 
-        self.panel.schedule_render(center_on_active=True, force_rebuild=True)
+        self.panel.schedule_render(center_on_active=True, force_rebuild=False)
         self._dispatch_next_walk_step()
         return True, f"[{self.walk_label}] {result.message}"
