@@ -315,9 +315,16 @@ class MudClient(QMainWindow):
 
         fmt = self.ansi.current_format()
         fmt.setForeground(QColor(self.theme.echo))
-        cursor.insertText(f"{text}\n", fmt)
+        payload = f"{text}\n"
+        cursor.insertText(payload, fmt)
+        base_pos = max(0, cursor.position() - len(payload))
+        doc_max = max(0, self.textEdit.document().characterCount() - 1)
 
         for lk in links:
+            start_pos = min(base_pos + lk.start, doc_max)
+            end_pos = min(base_pos + lk.end, doc_max)
+            if end_pos <= start_pos:
+                continue
             link_fmt = QTextCharFormat()
             link_fmt.setForeground(QColor(self.theme.echo))
             link_fmt.setFontUnderline(True)
@@ -334,9 +341,10 @@ class MudClient(QMainWindow):
                 )
             )
             span = QTextCursor(self.textEdit.document())
-            span.setPosition(base_pos + lk.start)
-            span.setPosition(base_pos + lk.end, QTextCursor.MoveMode.KeepAnchor)
+            span.setPosition(start_pos)
+            span.setPosition(end_pos, QTextCursor.MoveMode.KeepAnchor)
             span.mergeCharFormat(link_fmt)
+
 
         self.textEdit.setTextCursor(cursor)
         self.textEdit.ensureCursorVisible()
@@ -779,14 +787,20 @@ class MudClient(QMainWindow):
     def appendOutput(self, text: str, links: list | None = None):
         cursor = self.textEdit.textCursor()
         cursor.movePosition(QTextCursor.MoveOperation.End)
-        base_pos = cursor.position()
         plain_parts: list[str] = []
         for chunk, fmt in self.ansi.parse(text):
             cursor.insertText(chunk, fmt)
             plain_parts.append(chunk)
 
         if self.mxp_links_enabled and links:
+            inserted_len = sum(len(p) for p in plain_parts)
+            base_pos = max(0, cursor.position() - inserted_len)
+            doc_max = max(0, self.textEdit.document().characterCount() - 1)
             for lk in links:
+                start_pos = min(base_pos + lk.start, doc_max)
+                end_pos = min(base_pos + lk.end, doc_max)
+                if end_pos <= start_pos:
+                    continue
                 link_fmt = QTextCharFormat()
                 link_fmt.setAnchor(True)
                 link_fmt.setAnchorHref(
@@ -801,14 +815,13 @@ class MudClient(QMainWindow):
                 )
                 link_fmt.setFontUnderline(True)
                 span_cursor = QTextCursor(self.textEdit.document())
-                span_cursor.setPosition(base_pos + lk.start)
-                span_cursor.setPosition(
-                    base_pos + lk.end, QTextCursor.MoveMode.KeepAnchor
-                )
+                span_cursor.setPosition(start_pos)
+                span_cursor.setPosition(end_pos, QTextCursor.MoveMode.KeepAnchor)
                 span_cursor.mergeCharFormat(link_fmt)
 
         self.textEdit.setTextCursor(cursor)
         self.textEdit.ensureCursorVisible()
+
 
         if plain_parts:
             plain_text = "".join(plain_parts)

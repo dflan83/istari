@@ -75,15 +75,27 @@ class ModeToggle(QAbstractButton):
 
 
 class MapOptionsDialog(QDialog):
-    def __init__(self, find_command: str, parent: QWidget | None = None):
+    def __init__(
+        self,
+        find_command: str,
+        auto_color_rooms: bool = True,
+        parent: QWidget | None = None,
+    ):
         super().__init__(parent)
-        self.setWindowTitle("AutoMap Options")
-
+        self.setWindowTitle("Automapper Options")
         layout = QVBoxLayout(self)
-        layout.addWidget(QLabel("Command sent to locate current room:", self))
 
-        self.find_edit = QLineEdit(find_command, self)
-        layout.addWidget(self.find_edit)
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Find command:", self))
+        self.edit_find = QLineEdit(find_command, self)
+        row.addWidget(self.edit_find, 1)
+        layout.addLayout(row)
+
+        self.chk_auto_color = QCheckBox(
+            "Auto fill color based on room name", self
+        )
+        self.chk_auto_color.setChecked(auto_color_rooms)
+        layout.addWidget(self.chk_auto_color)
 
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok
@@ -95,7 +107,11 @@ class MapOptionsDialog(QDialog):
         layout.addWidget(buttons)
 
     def find_command(self) -> str:
-        return self.find_edit.text().strip()
+        return self.edit_find.text()
+
+    def auto_color_rooms(self) -> bool:
+        return self.chk_auto_color.isChecked()
+
 
 
 class RoomEditPane(QWidget):

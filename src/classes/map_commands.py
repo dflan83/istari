@@ -1,6 +1,6 @@
 from __future__ import annotations
 from typing import TYPE_CHECKING
-
+from PySide6.QtGui import QColor
 from src.classes.classes import parse_args
 from src.classes.map_constants import CANONICAL_DIRS, REVERSE_DIRS
 from src.classes.pathfinding import Pathfinder
@@ -16,6 +16,11 @@ MAP_COMMANDS = frozenset(
         "#teleport",
         "#delroom",
         "#roomid",
+        "#unroomid",
+        "#roomcolor",
+        "#unroomcolor",
+        "#roomborder",
+        "#unroomborder",
         "#roomzone",
         "#roomname",
         "#roomflag",
@@ -29,7 +34,6 @@ MAP_COMMANDS = frozenset(
         "#unlink",
     }
 )
-
 
 class MapCommandHandler:
     def __init__(self, panel: AutoMapPanel):
@@ -213,6 +217,56 @@ class MapCommandHandler:
             self.panel.render_map(center_on_active=False)
             self.panel._load_room_editor(cur_id)
             return True, f"[Map] Room #{cur_id} RoomID set to '{new_tag}'."
+
+        if cmd == "#unroomid":
+            db.set_room_id(cur_id,"")
+            self.panel.render_map(center_on_active=False)
+            self.panel._load_room_editor(cur_id)
+            return True, f"[Map] Room #{cur_id} RoomID has been cleared."
+
+        if cmd == "#roomcolor":
+            if not tokens:
+                room = db.get_room(cur_id)
+                val = str(room["RoomGraphic"] or "") if room is not None else ""
+                return True, f"[Map] Room #{cur_id} color: '{val}'"
+            color_val = tokens[0].strip()
+            if not QColor(color_val).isValid():
+                return (
+                    True,
+                    f"[Map] Invalid color '{color_val}' (use hex like #4ade801e or a color name).",
+                )
+            db.set_room_graphic(cur_id, color_val)
+            self.panel.render_map(center_on_active=False, force_rebuild=True)
+            self.panel._load_room_editor(cur_id)
+            return True, f"[Map] Room #{cur_id} color set to '{color_val}'."
+
+        if cmd == "#unroomcolor":
+            db.set_room_graphic(cur_id, "")
+            self.panel.render_map(center_on_active=False, force_rebuild=True)
+            self.panel._load_room_editor(cur_id)
+            return True, f"[Map] Room #{cur_id} color cleared."
+
+        if cmd == "#roomborder":
+            if not tokens:
+                room = db.get_room(cur_id)
+                val = str(room["RoomGraphicBorder"] or "") if room is not None else ""
+                return True, f"[Map] Room #{cur_id} border: '{val}'"
+            border_val = tokens[0].strip()
+            if not QColor(border_val).isValid():
+                return (
+                    True,
+                    f"[Map] Invalid color '{border_val}' (use hex like #4ade8055 or a color name).",
+                )
+            db.set_room_graphic_border(cur_id, border_val)
+            self.panel.render_map(center_on_active=False, force_rebuild=True)
+            self.panel._load_room_editor(cur_id)
+            return True, f"[Map] Room #{cur_id} border set to '{border_val}'."
+
+        if cmd == "#unroomborder":
+            db.set_room_graphic_border(cur_id, "")
+            self.panel.render_map(center_on_active=False, force_rebuild=True)
+            self.panel._load_room_editor(cur_id)
+            return True, f"[Map] Room #{cur_id} border cleared."
 
         if cmd == "#roomzone":
             if not tokens:

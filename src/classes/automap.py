@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
 )
 
 from src.classes.map_canvas import MapCanvas
+from src.classes.map_colors import lookup_terrain_color
 from src.classes.map_commands import MapCommandHandler
 from src.classes.map_constants import (
     CANONICAL_DIRS,
@@ -41,7 +42,8 @@ class AutoMapPanel(QWidget):
         self.map_db: MapDB | None = map_db
         self.default_dir: Path | None = None
         self.default_map_name: str = "map"
-        self.find_command: str = "#FIND"
+        self.find_command: str = "glance"
+        self.auto_color_rooms: bool = True
         self._pending_zone: str | None = None
         self._allow_initial_exits: bool = False
         self._last_exits: dict[str, str] = {}
@@ -187,6 +189,17 @@ class AutoMapPanel(QWidget):
         self.room_editor.on_delete_exit = self._delete_room_exit
         self.room_editor.on_cancel = lambda: self.btn_room_edit.setChecked(False)
         layout.addWidget(self.room_editor, 1)
+
+    def auto_fill_room_color(self, obj_id: int, room_name: str) -> None:
+        if (
+            self.map_db is None
+            or not self.auto_color_rooms
+            or not self.btn_mode.isChecked()
+        ):
+            return
+        color_hex = lookup_terrain_color(room_name)
+        if color_hex:
+            self.map_db.set_room_graphic(obj_id, color_hex)
 
     def _prewarm_pathfinder(self) -> None:
         if self.map_db is not None:
@@ -345,9 +358,14 @@ class AutoMapPanel(QWidget):
         return filename
 
     def open_options(self) -> None:
-        dialog = MapOptionsDialog(self.find_command, self)
+        dialog = MapOptionsDialog(
+            self.find_command,
+            auto_color_rooms=self.auto_color_rooms,
+            parent=self,
+        )
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self.find_command = dialog.find_command()
+            self.auto_color_rooms = dialog.auto_color_rooms()
 
     def run_find(self) -> None:
         cmd = self.find_command.strip()
@@ -458,6 +476,7 @@ class AutoMapPanel(QWidget):
             self.active_room_id = self.map_db.seed_initial_room(
                 zone_name, short_desc
             )
+            self.auto_fill_room_color(self.active_room_id, short_desc)
             seeded = self.map_db.get_room(self.active_room_id)
             self.active_zone_id = (
                 int(seeded["ZoneID"]) if seeded is not None else None
@@ -487,17 +506,28 @@ class AutoMapPanel(QWidget):
             and not self._allow_initial_exits
             and not self.btn_mode.isChecked()
         ):
-            self.schedule_render()
+            self.schedule_render(force_rebuild=False)
             return
         self._allow_initial_exits = False
 
-        for canon in walk_exits:
+        existing_dirs = {
+            str(e["Dir"]).strip().lower()
+            for e in self.map_db.get_exits_for_rooms([self.active_room_id])
+        }
+        new_dirs = walk_exits - existing_dirs
+
+        if not new_dirs and not force:
+            self.schedule_render(center_on_active=True, force_rebuild=False)
+            return
+
+        for canon in new_dirs:
             self.map_db.upsert_exit(
                 self.active_room_id,
                 canon,
                 exit_type="walk",
             )
         self.schedule_render(force_rebuild=True)
+
 
     def render_map(
         self, center_on_active: bool = True, force_rebuild: bool = True
@@ -549,8 +579,13 @@ class AutoMapPanel(QWidget):
 
         self._rendered_zone_id = zone_id
         self._rendered_z = z
-        rooms = self.map_db.get_rooms_on_level(z, zone_id=zone_id)
+        rooms = self.map_db.get_rooms_on_level(
+            z,
+            zone_id=zone_id,
+            bounds=(x - 24, x + 24, y - 24, y + 24),
+        )
         exits = self.map_db.get_exits_for_rooms([int(r["ObjID"]) for r in rooms])
+
         self.canvas.render_level(
             rooms,
             exits,

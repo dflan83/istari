@@ -1,5 +1,4 @@
 from __future__ import annotations
-
 from collections import deque
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
@@ -180,7 +179,9 @@ class MoveController:
 
         existing_at_coords = [
             r
-            for r in db.get_rooms_on_level(tz, zone_id=zone_id)
+            for r in db.get_rooms_on_level(
+                tz, zone_id=zone_id, bounds=(tx, tx, ty, ty)
+            )
             if int(r["X"]) == tx and int(r["Y"]) == ty
         ]
 
@@ -218,7 +219,28 @@ class MoveController:
                 )
                 db.upsert_exit(dest_id, rev_dir, exit_type="walk", to_id=from_id)
 
-        self._set_active_room(dest_id, center=True, render=True, force_rebuild=True)
+        if (
+            created_room_id is not None
+            and self.panel._rendered_zone_id == zone_id
+            and self.panel._rendered_z == tz
+            and self.panel.canvas.add_room_incremental(
+                created_room_id,
+                tx,
+                ty,
+                "New Room",
+                str(prev_room["ZoneName"] or ""),
+                from_room_id=from_id,
+                center_on_active=True,
+            )
+        ):
+            self._set_active_room(dest_id, center=True, render=False)
+            self.panel.lbl_coords.setText(f"X: {tx}  Y: {ty}  Z: {tz}")
+            self.panel.lbl_location.setText(
+                f"Zone: {prev_room['ZoneName']} | Room: New Room"
+            )
+        else:
+            self._set_active_room(dest_id, center=True, render=True, force_rebuild=True)
+
         self.queue.append(
             PendingMove(
                 direction=direction,
@@ -229,6 +251,8 @@ class MoveController:
                 created_exits=created_exits,
             )
         )
+
+
     def _undo_pending_move(self, move: PendingMove) -> None:
         db = self.panel.map_db
         if db is not None:
@@ -331,11 +355,50 @@ class MoveController:
                 for _ in range(idx + 1):
                     self.queue.popleft()
                 db.set_room_name(move.created_room_id, short_desc)
+                self.panel.auto_fill_room_color(move.created_room_id, short_desc)
+                updated = db.get_room(move.created_room_id)
+                if updated is not None:
+                    self.panel.canvas.update_room_visual(
+                        move.created_room_id,
+                        short_desc,
+                        str(updated["ZoneName"] or ""),
+                        fill_color=str(updated["RoomGraphic"] or ""),
+                        border_color=str(updated["RoomGraphicBorder"] or ""),
+                    )
                 self._set_active_room(move.created_room_id, center=True, render=False)
+                if updated is not None and not self.panel.mover.is_speedwalking:
+                    loc_text = f"Zone: {updated['ZoneName'] or '—'} | Room: {short_desc}"
+                    self.panel.lbl_location.setText(loc_text)
+                    self.panel.lbl_location.setToolTip(
+                        f"{loc_text} (#{move.created_room_id})"
+                    )
                 if exits:
-                    self.panel.record_exits(exits, force=True)
-                else:
-                    self.panel.schedule_render(center_on_active=True, force_rebuild=True)
+                    walk_dirs = [
+                        CANONICAL_DIRS[d.strip().lower()]
+                        for d, et in exits.items()
+                        if (et or "walk").lower() == "walk"
+                        and d.strip().lower() in CANONICAL_DIRS
+                    ]
+                    self.panel._last_exits = {d: "walk" for d in walk_dirs}
+                    existing_dirs = {
+                        str(e["Dir"]).strip().lower()
+                        for e in db.get_exits_for_rooms([move.created_room_id])
+                    }
+                    new_dirs = [d for d in walk_dirs if d not in existing_dirs]
+                    for canon in new_dirs:
+                        db.upsert_exit(
+                            move.created_room_id, canon, exit_type="walk"
+                        )
+                    if not self.panel.canvas.add_room_exits_incremental(
+                        move.created_room_id, new_dirs
+                    ):
+                        self.panel.schedule_render(
+                            center_on_active=True, force_rebuild=True
+                        )
+                elif move.created_room_id not in self.panel.canvas._room_items:
+                    self.panel.schedule_render(
+                        center_on_active=True, force_rebuild=True
+                    )
                 return move.created_room_id
 
         # 2. Consume oldest pending move cleanly without jumping or aborting on late/day-night MXP
@@ -344,6 +407,7 @@ class MoveController:
         if exits and self.panel.btn_mode.isChecked() and not self.is_speedwalking:
             self.panel.record_exits(exits)
         return self.panel.active_room_id
+
 
     def _dispatch_next_walk_step(self) -> None:
         if not self.walk_steps:

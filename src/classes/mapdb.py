@@ -820,35 +820,38 @@ class MapDB:
         return rooms, edges
 
     def get_rooms_on_level(
-        self, z: int, zone_id: int | None = None
+        self,
+        z: int,
+        zone_id: int | None = None,
+        bounds: tuple[int, int, int, int] | None = None,
     ) -> list[sqlite3.Row]:
+        clauses = ["o.Z = ?"]
+        params: list[object] = [int(z)]
+
         if zone_id is not None:
-            return self.conn.execute(
-                """
-                SELECT o.ObjID, o.ZoneID, z.Name AS ZoneName,
-                       o.RoomName, o.RoomID, o.X, o.Y, o.Z,
-                       o.NoEnter, o.IsStub, o.RoomCost, o.RoomNote,
-                       o.RoomType, o.RoomAlign, o.RoomGraphic, o.RoomGraphicBorder
-                FROM ObjectTbl o
-                JOIN ZoneTbl z ON z.ZoneID = o.ZoneID
-                WHERE o.Z = ? AND o.ZoneID = ?
-                ORDER BY o.ObjID
-                """,
-                (int(z), int(zone_id)),
-            ).fetchall()
+            clauses.append("o.ZoneID = ?")
+            params.append(int(zone_id))
+
+        if bounds is not None:
+            min_x, max_x, min_y, max_y = bounds
+            clauses.append("o.X BETWEEN ? AND ? AND o.Y BETWEEN ? AND ?")
+            params.extend([int(min_x), int(max_x), int(min_y), int(max_y)])
+
+        where_sql = " AND ".join(clauses)
         return self.conn.execute(
-            """
+            f"""
             SELECT o.ObjID, o.ZoneID, z.Name AS ZoneName,
                    o.RoomName, o.RoomID, o.X, o.Y, o.Z,
                    o.NoEnter, o.IsStub, o.RoomCost, o.RoomNote,
                    o.RoomType, o.RoomAlign, o.RoomGraphic, o.RoomGraphicBorder
             FROM ObjectTbl o
             JOIN ZoneTbl z ON z.ZoneID = o.ZoneID
-            WHERE o.Z = ?
+            WHERE {where_sql}
             ORDER BY o.ObjID
             """,
-            (int(z),),
+            params,
         ).fetchall()
+
 
     def get_exits_for_rooms(self, room_ids: list[int]) -> list[sqlite3.Row]:
         if not room_ids:
