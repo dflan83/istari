@@ -118,11 +118,6 @@ class MapCanvas(QGraphicsView):
         new_rect.setZValue(8)
         self._active_room_id = new_active_id
 
-        new_rect.setPen(QPen(QColor("#D4AF37"), 2.5))
-        new_rect.setBrush(QBrush(QColor("#3E4C5E")))
-        new_rect.setZValue(8)
-        self._active_room_id = new_active_id
-
         cx = grid_x * self.GRID_STEP
         cy = -grid_y * self.GRID_STEP
         marker_r = 5.0
@@ -507,22 +502,15 @@ class MapCanvas(QGraphicsView):
         if not stub_path.isEmpty():
             self._scene.addPath(stub_path, stub_pen)
 
-        room_pen = QPen(QColor("#C9D1D9"), 1.5)
-        path_pen = QPen(QColor("#58A6FF"), 2.2)
-        active_pen = QPen(QColor("#D4AF37"), 2.5)
-        room_brush = QBrush(QColor("#2B303A"))
-        path_brush = QBrush(QColor("#243447"))
-        active_brush = QBrush(QColor("#3E4C5E"))
-        highlighted = self._path_room_ids
-
+        highlighted = self._path_room_ids    
         for room in rooms:
             obj_id = int(room["ObjID"])
             room_zone_id = int(room["ZoneID"])
             cx, cy = centers[obj_id]
             is_active = obj_id == active_room_id
             is_path = obj_id in highlighted
-            pen = active_pen if is_active else (path_pen if is_path else room_pen)
-            brush = active_brush if is_active else (path_brush if is_path else room_brush)
+            pen = self._pen_active if is_active else (self._pen_path if is_path else self._pen_normal)
+            brush = self._brush_active if is_active else (self._brush_path if is_path else self._brush_normal)
             rect_item = self._scene.addRect(
                 cx - half,
                 cy - half,

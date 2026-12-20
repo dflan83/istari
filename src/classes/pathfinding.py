@@ -135,6 +135,11 @@ class Pathfinder:
             cache[cache_key] = built
         return built
 
+    def warm_cache(self, walk_only: bool = True) -> None:
+        if rx is not None:
+            self._get_rx_graph(walk_only=walk_only)
+
+
     def _find_path_rx(
         self,
         start_id: int,

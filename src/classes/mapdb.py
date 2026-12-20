@@ -154,6 +154,9 @@ class MapDB:
         self.conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_roomname_name ON RoomNameTbl(RoomName)"
         )
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_exit_from_to ON ExitTbl(FromID, ToID)"
+        )
 
     def close(self) -> None:
         self.conn.close()

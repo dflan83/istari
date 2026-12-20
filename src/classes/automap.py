@@ -25,7 +25,7 @@ from src.classes.map_constants import (
 from src.classes.map_movement import MoveController
 from src.classes.map_widgets import MapOptionsDialog, ModeToggle, RoomEditPane
 from src.classes.mapdb import MapDB
-
+from src.classes.pathfinding import Pathfinder
 
 class AutoMapPanel(QWidget):
     def __init__(
@@ -168,6 +168,10 @@ class AutoMapPanel(QWidget):
         self.room_editor.on_delete_exit = self._delete_room_exit
         self.room_editor.on_cancel = lambda: self.btn_room_edit.setChecked(False)
         layout.addWidget(self.room_editor, 1)
+
+    def _prewarm_pathfinder(self) -> None:
+        if self.map_db is not None:
+            Pathfinder(self.map_db).warm_cache(walk_only=True)
 
     def schedule_render(
         self, center_on_active: bool = True, force_rebuild: bool = False
@@ -368,6 +372,7 @@ class AutoMapPanel(QWidget):
         self.map_db = MapDB(Path(selected))
         self.active_room_id = self.map_db.get_origin_room_id()
         self.render_map(force_rebuild=True)
+        QTimer.singleShot(50, self._prewarm_pathfinder)
 
     def new_zone(self) -> None:
         if self.map_db is None:
