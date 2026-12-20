@@ -568,8 +568,13 @@ class AutoMapPanel(QWidget):
 
         self._rendered_zone_id = zone_id
         self._rendered_z = z
-        rooms = self.map_db.get_rooms_on_level(z, zone_id=zone_id)
+        rooms = self.map_db.get_rooms_on_level(
+            z,
+            zone_id=zone_id,
+            bounds=(x - 45, x + 45, y - 45, y + 45),
+        )
         exits = self.map_db.get_exits_for_rooms([int(r["ObjID"]) for r in rooms])
+
         self.canvas.render_level(
             rooms,
             exits,

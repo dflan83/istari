@@ -167,7 +167,7 @@ class MapCanvas(QGraphicsView):
         """Fast-path marker move on the already-rendered level without rebuilding scene."""
         if self._window_center is not None:
             wx, wy = self._window_center
-            if abs(grid_x - wx) > 75 or abs(grid_y - wy) > 75:
+            if abs(grid_x - wx) > 30 or abs(grid_y - wy) > 30:
                 return False
 
         new_rect = self._room_items.get(new_active_id)
@@ -204,6 +204,80 @@ class MapCanvas(QGraphicsView):
         if center_on_active:
             self.smooth_center_on(cx, cy, animate=True)
         return True
+
+    def add_room_incremental(
+        self,
+        obj_id: int,
+        grid_x: int,
+        grid_y: int,
+        room_name: str,
+        zone_name: str,
+        from_room_id: int | None = None,
+        fill_color: str = "",
+        border_color: str = "",
+        center_on_active: bool = True,
+    ) -> bool:
+        """Append a single newly created room and exit line without rebuilding the scene."""
+        if obj_id in self._room_items or not self._room_items:
+            return False
+        if self._window_center is not None:
+            wx, wy = self._window_center
+            if abs(grid_x - wx) > 30 or abs(grid_y - wy) > 30:
+                return False
+
+        cx = grid_x * self.GRID_STEP
+        cy = -grid_y * self.GRID_STEP
+        half = self.ROOM_SIZE / 2.0
+
+        if fill_color or border_color:
+            self._room_custom_styles[obj_id] = (fill_color, border_color)
+
+        if from_room_id is not None and from_room_id in self._room_items:
+            from_rect = self._room_items[from_room_id].rect()
+            fx, fy = from_rect.center().x(), from_rect.center().y()
+            sx, sy = self._clip_to_room_edge(fx, fy, cx, cy)
+            ex_x, ex_y = self._clip_to_room_edge(cx, cy, fx, fy)
+            exit_pen = QPen(QColor("#8B949E"), 2.0)
+            self._scene.addLine(sx, sy, ex_x, ex_y, exit_pen)
+
+        pen, brush, z_val = self._resolve_room_style(obj_id)
+        rect_item = self._scene.addRect(
+            cx - half,
+            cy - half,
+            self.ROOM_SIZE,
+            self.ROOM_SIZE,
+            pen,
+            brush,
+        )
+        rect_item.setZValue(z_val)
+        rect_item.setData(0, obj_id)
+        rect_item.setToolTip(f"#{obj_id}: {room_name}\n{zone_name}")
+        self._room_items[obj_id] = rect_item
+
+        return self.move_active_marker(
+            obj_id, grid_x, grid_y, center_on_active=center_on_active
+        )
+
+    def update_room_visual(
+        self,
+        obj_id: int,
+        room_name: str,
+        zone_name: str,
+        fill_color: str = "",
+        border_color: str = "",
+    ) -> bool:
+        """Update tooltip and custom colors of an already-rendered room in-place."""
+        rect = self._room_items.get(obj_id)
+        if rect is None:
+            return False
+        if fill_color or border_color:
+            self._room_custom_styles[obj_id] = (fill_color, border_color)
+        else:
+            self._room_custom_styles.pop(obj_id, None)
+        rect.setToolTip(f"#{obj_id}: {room_name}\n{zone_name}")
+        self._apply_room_style(obj_id)
+        return True
+
 
     def _add_vertical_indicator(
         self,
@@ -574,7 +648,7 @@ class MapCanvas(QGraphicsView):
         if not rooms:
             return
 
-        if active_room_id is not None and len(rooms) > 400:
+        if active_room_id is not None:
             active_coords = next(
                 (
                     (int(r["X"]), int(r["Y"]))
@@ -586,13 +660,14 @@ class MapCanvas(QGraphicsView):
             if active_coords is not None:
                 ax, ay = active_coords
                 self._window_center = (ax, ay)
-                window = 120
-                rooms = [
-                    r
-                    for r in rooms
-                    if abs(int(r["X"]) - ax) <= window
-                    and abs(int(r["Y"]) - ay) <= window
-                ]
+                if len(rooms) > 150:
+                    window = 45
+                    rooms = [
+                        r
+                        for r in rooms
+                        if abs(int(r["X"]) - ax) <= window
+                        and abs(int(r["Y"]) - ay) <= window
+                    ]
 
         half = self.ROOM_SIZE / 2.0
         centers: dict[int, tuple[float, float]] = {}
