@@ -68,6 +68,9 @@ class MapCanvas(QGraphicsView):
         self._marquee_rect: QGraphicsRectItem | None = None
         self._has_centered: bool = False
         self._room_items: dict[int, QGraphicsRectItem] = {}
+        self._room_custom_styles: dict[int, tuple[str, str]] = {}
+        self._custom_brushes: dict[str, QBrush] = {}
+        self._custom_pens: dict[str, QPen] = {}
         self._path_room_ids: set[int] = set()
         self._active_room_id: int | None = None
         self._window_center: tuple[int, int] | None = None
@@ -81,26 +84,64 @@ class MapCanvas(QGraphicsView):
         if isinstance(value, QPointF):
             self.centerOn(value)
 
+    def _clip_to_room_edge(
+        self, x1: float, y1: float, x2: float, y2: float
+    ) -> tuple[float, float]:
+        """Return the point where the segment (x1, y1)->(x2, y2) exits the room square at (x1, y1)."""
+        dx = x2 - x1
+        dy = y2 - y1
+        if dx == 0.0 and dy == 0.0:
+            return x1, y1
+        half = self.ROOM_SIZE / 2.0
+        scale = half / max(abs(dx), abs(dy))
+        return x1 + dx * scale, y1 + dy * scale
+
+
+    def _get_custom_brush(self, color_str: str) -> QBrush | None:
+        if not color_str:
+            return None
+        if color_str in self._custom_brushes:
+            return self._custom_brushes[color_str]
+        col = QColor(color_str)
+        if not col.isValid():
+            return None
+        brush = QBrush(col)
+        self._custom_brushes[color_str] = brush
+        return brush
+
+    def _get_custom_pen(self, color_str: str) -> QPen | None:
+        if not color_str:
+            return None
+        if color_str in self._custom_pens:
+            return self._custom_pens[color_str]
+        col = QColor(color_str)
+        if not col.isValid():
+            return None
+        pen = QPen(col, 1.8)
+        self._custom_pens[color_str] = pen
+        return pen
+
+    def _resolve_room_style(self, obj_id: int) -> tuple[QPen, QBrush, float]:
+        fill_str, border_str = self._room_custom_styles.get(obj_id, ("", ""))
+        custom_brush = self._get_custom_brush(fill_str)
+        custom_pen = self._get_custom_pen(border_str)
+
+        if obj_id == self._active_room_id:
+            return self._pen_active, (custom_brush or self._brush_active), 8.0
+        if obj_id in self._selected_room_ids:
+            return self._pen_selected, self._brush_selected, 7.0
+        if obj_id in self._path_room_ids:
+            return self._pen_path, self._brush_path, 5.0
+        return (custom_pen or self._pen_normal), (custom_brush or self._brush_normal), 0.0
+
     def _apply_room_style(self, obj_id: int) -> None:
         rect = self._room_items.get(obj_id)
         if rect is None:
             return
-        if obj_id == self._active_room_id:
-            rect.setPen(self._pen_active)
-            rect.setBrush(self._brush_active)
-            rect.setZValue(8)
-        elif obj_id in self._selected_room_ids:
-            rect.setPen(self._pen_selected)
-            rect.setBrush(self._brush_selected)
-            rect.setZValue(7)
-        elif obj_id in self._path_room_ids:
-            rect.setPen(self._pen_path)
-            rect.setBrush(self._brush_path)
-            rect.setZValue(5)
-        else:
-            rect.setPen(self._pen_normal)
-            rect.setBrush(self._brush_normal)
-            rect.setZValue(0)
+        pen, brush, z_val = self._resolve_room_style(obj_id)
+        rect.setPen(pen)
+        rect.setBrush(brush)
+        rect.setZValue(z_val)
 
     def clear_selection(self) -> None:
         old_ids = list(self._selected_room_ids)
@@ -126,7 +167,7 @@ class MapCanvas(QGraphicsView):
         """Fast-path marker move on the already-rendered level without rebuilding scene."""
         if self._window_center is not None:
             wx, wy = self._window_center
-            if abs(grid_x - wx) > 75 or abs(grid_y - wy) > 75:
+            if abs(grid_x - wx) > 30 or abs(grid_y - wy) > 14:
                 return False
 
         new_rect = self._room_items.get(new_active_id)
@@ -163,6 +204,105 @@ class MapCanvas(QGraphicsView):
         if center_on_active:
             self.smooth_center_on(cx, cy, animate=True)
         return True
+
+    def add_room_incremental(
+        self,
+        obj_id: int,
+        grid_x: int,
+        grid_y: int,
+        room_name: str,
+        zone_name: str,
+        from_room_id: int | None = None,
+        fill_color: str = "",
+        border_color: str = "",
+        center_on_active: bool = True,
+    ) -> bool:
+        """Append a single newly created room and exit line without rebuilding the scene."""
+        if obj_id in self._room_items or not self._room_items:
+            return False
+        if self._window_center is not None:
+            wx, wy = self._window_center
+            if abs(grid_x - wx) > 30 or abs(grid_y - wy) > 30:
+                return False
+
+        cx = grid_x * self.GRID_STEP
+        cy = -grid_y * self.GRID_STEP
+        half = self.ROOM_SIZE / 2.0
+
+        if fill_color or border_color:
+            self._room_custom_styles[obj_id] = (fill_color, border_color)
+
+        if from_room_id is not None and from_room_id in self._room_items:
+            from_rect = self._room_items[from_room_id].rect()
+            fx, fy = from_rect.center().x(), from_rect.center().y()
+            sx, sy = self._clip_to_room_edge(fx, fy, cx, cy)
+            ex_x, ex_y = self._clip_to_room_edge(cx, cy, fx, fy)
+            exit_pen = QPen(QColor("#8B949E"), 2.0)
+            self._scene.addLine(sx, sy, ex_x, ex_y, exit_pen)
+
+        pen, brush, z_val = self._resolve_room_style(obj_id)
+        rect_item = self._scene.addRect(
+            cx - half,
+            cy - half,
+            self.ROOM_SIZE,
+            self.ROOM_SIZE,
+            pen,
+            brush,
+        )
+        rect_item.setZValue(z_val)
+        rect_item.setData(0, obj_id)
+        rect_item.setToolTip(f"#{obj_id}: {room_name}\n{zone_name}")
+        self._room_items[obj_id] = rect_item
+
+        return self.move_active_marker(
+            obj_id, grid_x, grid_y, center_on_active=center_on_active
+        )
+
+    def update_room_visual(
+        self,
+        obj_id: int,
+        room_name: str,
+        zone_name: str,
+        fill_color: str = "",
+        border_color: str = "",
+    ) -> bool:
+        """Update tooltip and custom colors of an already-rendered room in-place."""
+        rect = self._room_items.get(obj_id)
+        if rect is None:
+            return False
+        if fill_color or border_color:
+            self._room_custom_styles[obj_id] = (fill_color, border_color)
+        else:
+            self._room_custom_styles.pop(obj_id, None)
+        rect.setToolTip(f"#{obj_id}: {room_name}\n{zone_name}")
+        self._apply_room_style(obj_id)
+        return True
+
+    def add_room_exits_incremental(
+        self, obj_id: int, directions: list[str]
+    ) -> bool:
+        """Draw unlinked cardinal exit stubs for a single newly created room in-place."""
+        rect = self._room_items.get(obj_id)
+        if rect is None:
+            return False
+        cx = rect.rect().center().x()
+        cy = rect.rect().center().y()
+        half = self.ROOM_SIZE / 2.0
+        tip_dist = self.GRID_STEP * 0.44
+        stub_pen = QPen(QColor("#D4AF37"), 1.5)
+        stub_path = QPainterPath()
+
+        for raw_dir in directions:
+            d = CANONICAL_DIRS.get(raw_dir.lower())
+            if d in DIR_OFFSETS:
+                dx, dy = DIR_OFFSETS[d]
+                stub_path.moveTo(cx + dx * half, cy + dy * half)
+                stub_path.lineTo(cx + dx * tip_dist, cy + dy * tip_dist)
+
+        if not stub_path.isEmpty():
+            self._scene.addPath(stub_path, stub_pen)
+        return True
+
 
     def _add_vertical_indicator(
         self,
@@ -525,6 +665,7 @@ class MapCanvas(QGraphicsView):
         self._marquee_start = None
         self._scene.clear()
         self._room_items.clear()
+        self._room_custom_styles.clear()
         self._player_marker = None
         self._active_room_id = active_room_id
         self._window_center = None
@@ -532,7 +673,7 @@ class MapCanvas(QGraphicsView):
         if not rooms:
             return
 
-        if active_room_id is not None and len(rooms) > 400:
+        if active_room_id is not None:
             active_coords = next(
                 (
                     (int(r["X"]), int(r["Y"]))
@@ -544,13 +685,14 @@ class MapCanvas(QGraphicsView):
             if active_coords is not None:
                 ax, ay = active_coords
                 self._window_center = (ax, ay)
-                window = 120
-                rooms = [
-                    r
-                    for r in rooms
-                    if abs(int(r["X"]) - ax) <= window
-                    and abs(int(r["Y"]) - ay) <= window
-                ]
+                if len(rooms) > 150:
+                    window = 24
+                    rooms = [
+                        r
+                        for r in rooms
+                        if abs(int(r["X"]) - ax) <= window
+                        and abs(int(r["Y"]) - ay) <= window
+                    ]
 
         half = self.ROOM_SIZE / 2.0
         centers: dict[int, tuple[float, float]] = {}
@@ -601,9 +743,12 @@ class MapCanvas(QGraphicsView):
                     if pair not in drawn_pairs:
                         drawn_pairs.add(pair)
                         x2, y2 = centers[to_int]
-                        exit_path.moveTo(x1, y1)
-                        exit_path.lineTo(x2, y2)
+                        sx, sy = self._clip_to_room_edge(x1, y1, x2, y2)
+                        ex_x, ex_y = self._clip_to_room_edge(x2, y2, x1, y1)
+                        exit_path.moveTo(sx, sy)
+                        exit_path.lineTo(ex_x, ex_y)
                     continue
+
 
             if direction is None or direction not in DIR_OFFSETS:
                 continue
@@ -631,17 +776,17 @@ class MapCanvas(QGraphicsView):
             obj_id = int(room["ObjID"])
             room_zone_id = int(room["ZoneID"])
             cx, cy = centers[obj_id]
-            is_active = obj_id == active_room_id
-            is_selected = obj_id in self._selected_room_ids
-            is_path = obj_id in highlighted
-            if is_active:
-                pen, brush = self._pen_active, self._brush_active
-            elif is_selected:
-                pen, brush = self._pen_selected, self._brush_selected
-            elif is_path:
-                pen, brush = self._pen_path, self._brush_path
-            else:
-                pen, brush = self._pen_normal, self._brush_normal
+            keys = room.keys() if hasattr(room, "keys") else ()
+            fill_str = str(room["RoomGraphic"] or "") if "RoomGraphic" in keys else ""
+            border_str = (
+                str(room["RoomGraphicBorder"] or "")
+                if "RoomGraphicBorder" in keys
+                else ""
+            )
+            if fill_str or border_str:
+                self._room_custom_styles[obj_id] = (fill_str, border_str)
+
+            pen, brush, z_val = self._resolve_room_style(obj_id)
             rect_item = self._scene.addRect(
                 cx - half,
                 cy - half,
@@ -650,6 +795,7 @@ class MapCanvas(QGraphicsView):
                 pen,
                 brush,
             )
+            rect_item.setZValue(z_val)
             rect_item.setData(0, obj_id)
             self._room_items[obj_id] = rect_item
             tag_line = f" [{room['RoomID']}]" if room["RoomID"] else ""
@@ -670,8 +816,7 @@ class MapCanvas(QGraphicsView):
                             tooltip,
                         )
 
-            if is_active:
-                rect_item.setZValue(8)
+            if obj_id == active_room_id:
                 marker_r = 5.0
                 player_pen = QPen(QColor("#181A1F"), 1.2)
                 player_brush = QBrush(QColor("#3B82F6"))
@@ -686,7 +831,3 @@ class MapCanvas(QGraphicsView):
                 self._player_marker.setZValue(10)
                 if center_on_active:
                     self.smooth_center_on(cx, cy, animate=True)
-            elif is_selected:
-                rect_item.setZValue(7)
-            elif is_path:
-                rect_item.setZValue(5)
