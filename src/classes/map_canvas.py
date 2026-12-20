@@ -39,6 +39,8 @@ class MapCanvas(QGraphicsView):
             QColor("#38BDF8"), 2.2, Qt.PenStyle.DashLine
         )
         self._brush_selected = QBrush(QColor("#1E3A5F"))
+        self._pen_recording = QPen(QColor("#F85149"), 2.1)
+        self._brush_recording = QBrush(QColor("#3D1F24"))        
         self._scene = QGraphicsScene(self)
         self.setScene(self._scene)
         self.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -72,6 +74,7 @@ class MapCanvas(QGraphicsView):
         self._custom_brushes: dict[str, QBrush] = {}
         self._custom_pens: dict[str, QPen] = {}
         self._path_room_ids: set[int] = set()
+        self._recording_room_ids: set[int] = set()
         self._active_room_id: int | None = None
         self._window_center: tuple[int, int] | None = None
         self._player_marker: QGraphicsEllipseItem | None = None
@@ -130,9 +133,12 @@ class MapCanvas(QGraphicsView):
             return self._pen_active, (custom_brush or self._brush_active), 8.0
         if obj_id in self._selected_room_ids:
             return self._pen_selected, self._brush_selected, 7.0
+        if obj_id in self._recording_room_ids:
+            return self._pen_recording, self._brush_recording, 6.0
         if obj_id in self._path_room_ids:
             return self._pen_path, self._brush_path, 5.0
         return (custom_pen or self._pen_normal), (custom_brush or self._brush_normal), 0.0
+
 
     def _apply_room_style(self, obj_id: int) -> None:
         rect = self._room_items.get(obj_id)
@@ -156,6 +162,15 @@ class MapCanvas(QGraphicsView):
 
         for obj_id in changed:
             self._apply_room_style(obj_id)
+
+    def set_recording_highlight(self, room_ids: set[int] | list[int] | None) -> None:
+        """Update live path-recording room trail in-place without rebuilding the scene."""
+        new_ids = set(room_ids) if room_ids else set()
+        changed = (self._recording_room_ids ^ new_ids) - {self._active_room_id}
+        self._recording_room_ids = new_ids
+        for obj_id in changed:
+            self._apply_room_style(obj_id)
+
 
     def move_active_marker(
         self,

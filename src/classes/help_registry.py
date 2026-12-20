@@ -423,7 +423,26 @@ HELP_ENTRIES: tuple[HelpEntry, ...] = (
         ),
         related=("teleport", "ok", "nodir", "nomap"),
     ),
-    
+    HelpEntry(
+        name="path",
+        category="Navigation",
+        syntax="#path {create|stop|show|insert|delete|save|load|run|walk|zip|unzip|clear}",
+        summary="Record, edit, save (as JSON list variables), and run TinTin++-style paths.",
+        details=(
+            "Subcommands:\n"
+            "  #path create                 Start recording movement commands.\n"
+            "  #path stop                   Stop recording.\n"
+            "  #path show                   Show recorded steps and current cursor.\n"
+            "  #path insert {cmd}           Append a custom command (e.g. 'open door n').\n"
+            "  #path delete                 Remove the last step.\n"
+            "  #path save {fwd|back} {var}  Save steps as a JSON list in @var.\n"
+            "  #path load {var|steps}       Load @var list or speedwalk string (e.g. 3n2e).\n"
+            "  #path run [delay_sec]        Run remaining steps (all at once or paced).\n"
+            "  #path walk {forward|backward} Step one move forward or inverted backward.\n"
+            "  #path zip / unzip            Compress or expand compact speedwalk notation."
+        ),
+        related=("walk", "safewalk", "slowwalk", "stop", "var"),
+    ),    
     HelpEntry(
         name="teleport",
         category="Automapper",

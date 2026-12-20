@@ -47,6 +47,7 @@ class AutoMapPanel(QWidget):
         self._pending_zone: str | None = None
         self._allow_initial_exits: bool = False
         self._last_exits: dict[str, str] = {}
+        self._recording_trail: set[int] = set()
         self.active_room_id: int | None = None
         self.active_zone_id: int | None = None
 
@@ -200,6 +201,16 @@ class AutoMapPanel(QWidget):
         color_hex = lookup_terrain_color(room_name)
         if color_hex:
             self.map_db.set_room_graphic(obj_id, color_hex)
+
+    def set_path_recording_active(self, active: bool) -> None:
+        if not active:
+            self._recording_trail.clear()
+            self.canvas.set_recording_highlight(None)
+            return
+        self._recording_trail.clear()
+        if self.active_room_id is not None:
+            self._recording_trail.add(self.active_room_id)
+        self.canvas.set_recording_highlight(self._recording_trail)
 
     def _prewarm_pathfinder(self) -> None:
         if self.map_db is not None:
@@ -561,6 +572,9 @@ class AutoMapPanel(QWidget):
             self.lbl_location.setText(loc_text)
             self.lbl_location.setToolTip(f"{loc_text} (#{self.active_room_id})")
 
+        if self._recording_trail and self.active_room_id is not None:
+            self._recording_trail.add(self.active_room_id)
+
         if (
             not force_rebuild
             and self._rendered_zone_id == zone_id
@@ -569,6 +583,9 @@ class AutoMapPanel(QWidget):
         ):
             if hasattr(self.canvas, "set_path_highlight"):
                 self.canvas.set_path_highlight(self.mover.walk_path_ids)
+            if hasattr(self.canvas, "set_recording_highlight"):
+                self.canvas.set_recording_highlight(self._recording_trail)
+
             if self.canvas.move_active_marker(
                 self.active_room_id,
                 x,
@@ -593,6 +610,9 @@ class AutoMapPanel(QWidget):
             center_on_active=center_on_active,
             path_room_ids=self.mover.walk_path_ids,
         )
+        if self._recording_trail and hasattr(self.canvas, "set_recording_highlight"):
+            self.canvas.set_recording_highlight(self._recording_trail)
+
         if not getattr(self.map_db, "_rx_graph_cache", None):
             QTimer.singleShot(50, self._prewarm_pathfinder)
 
