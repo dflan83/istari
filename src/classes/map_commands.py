@@ -132,24 +132,6 @@ class MapCommandHandler:
             self.panel.mover.rollback_nomap("ignored (#nomap)")
             return True, ""
 
-        if cmd == "#move":
-            if not tokens:
-                return True, "[Map] Usage: #move {direction}"
-            direction = self.panel.mover.resolve_direction(tokens[0])
-            if direction is None:
-                return True, f"[Map] Unknown direction '{tokens[0]}'."
-            if self.panel.mover.is_speedwalking:
-                self.panel.mover.reset(clear_highlight=True)
-            target_id = db.get_linked_exit_target(cur_id, direction)
-            if target_id is None:
-                return True, f"[Map] No linked exit '{direction}' from room #{cur_id}."
-            self.panel.mover._set_active_room(
-                target_id, center=True, render=True, force_rebuild=False
-            )
-            self.panel._load_room_editor(target_id)
-            return True, ""
-
-
         db = self.panel.map_db
         if db is None:
             return True, "[Map] No active map."
@@ -173,6 +155,23 @@ class MapCommandHandler:
         cur_id = self.panel.active_room_id
         if cur_id is None:
             return True, "[Map] No active current room."
+
+        if cmd == "#move":
+            if not tokens:
+                return True, "[Map] Usage: #move {direction}"
+            direction = self.panel.mover.resolve_direction(tokens[0])
+            if direction is None:
+                return True, f"[Map] Unknown direction '{tokens[0]}'."
+            if self.panel.mover.is_speedwalking:
+                self.panel.mover.reset(clear_highlight=True)
+            target_id = db.get_linked_exit_target(cur_id, direction)
+            if target_id is None:
+                return True, f"[Map] No linked exit '{direction}' from room #{cur_id}."
+            self.panel.mover._set_active_room(
+                target_id, center=True, render=True, force_rebuild=False
+            )
+            self.panel._load_room_editor(target_id)
+            return True, ""
 
         if cmd == "#delroom":
             if not tokens:
