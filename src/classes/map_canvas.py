@@ -5,6 +5,7 @@ from PySide6.QtGui import (
     QColor,
     QLinearGradient,
     QPainter,
+    QPainterPath,
     QPen,
     QPolygonF,
 )
@@ -30,6 +31,7 @@ class MapCanvas(QGraphicsView):
         self.setScene(self._scene)
         self.setRenderHint(QPainter.RenderHint.Antialiasing)
         self.setBackgroundBrush(QBrush(QColor("#181A1F")))
+        self.setViewportUpdateMode(QGraphicsView.ViewportUpdateMode.MinimalViewportUpdate)
         self.can_edit: Callable[[], bool] = lambda: False
         self.snap_to_grid: Callable[[], bool] = lambda: True
         self.on_room_clicked: Callable[[int], None] = lambda _obj_id: None
@@ -365,6 +367,7 @@ class MapCanvas(QGraphicsView):
                 event.accept()
                 return
         super().contextMenuEvent(event)
+
     def render_level(
         self,
         rooms: list,
@@ -373,6 +376,7 @@ class MapCanvas(QGraphicsView):
         center_on_active: bool = True,
         path_room_ids: set[int] | None = None,
     ) -> None:
+        self._scene.setItemIndexMethod(QGraphicsScene.ItemIndexMethod.NoIndex)
         self._scene.clear()
         self._room_items.clear()
         self._player_marker = None
@@ -404,7 +408,12 @@ class MapCanvas(QGraphicsView):
         exit_pen = QPen(QColor("#8B949E"), 2.0)
         stub_pen = QPen(QColor("#D4AF37"), 1.5)
         gap = self.GRID_STEP - self.ROOM_SIZE
+        tip_dist = self.GRID_STEP * 0.44
         vertical_exits: dict[int, dict[str, object]] = {}
+
+        exit_path = QPainterPath()
+        stub_path = QPainterPath()
+        drawn_pairs: set[tuple[int, int]] = set()
 
         for ex in exits:
             from_id = int(ex["FromID"])
@@ -418,10 +427,16 @@ class MapCanvas(QGraphicsView):
 
             x1, y1 = centers[from_id]
             to_id = ex["ToID"]
-            if to_id is not None and int(to_id) in centers:
-                x2, y2 = centers[int(to_id)]
-                self._scene.addLine(x1, y1, x2, y2, exit_pen)
-                continue
+            if to_id is not None:
+                to_int = int(to_id)
+                if to_int in centers:
+                    pair = (from_id, to_int) if from_id < to_int else (to_int, from_id)
+                    if pair not in drawn_pairs:
+                        drawn_pairs.add(pair)
+                        x2, y2 = centers[to_int]
+                        exit_path.moveTo(x1, y1)
+                        exit_path.lineTo(x2, y2)
+                    continue
 
             if direction is None or direction not in DIR_OFFSETS:
                 continue
@@ -436,14 +451,13 @@ class MapCanvas(QGraphicsView):
                 grad.setColorAt(1.0, QColor(88, 166, 255, 25))
                 self._scene.addLine(sx, sy, tx, ty, QPen(QBrush(grad), 2.5))
             else:
-                tip_dist = self.GRID_STEP * 0.44
-                self._scene.addLine(
-                    x1 + dx * half,
-                    y1 + dy * half,
-                    x1 + dx * tip_dist,
-                    y1 + dy * tip_dist,
-                    stub_pen,
-                )
+                stub_path.moveTo(x1 + dx * half, y1 + dy * half)
+                stub_path.lineTo(x1 + dx * tip_dist, y1 + dy * tip_dist)
+
+        if not exit_path.isEmpty():
+            self._scene.addPath(exit_path, exit_pen)
+        if not stub_path.isEmpty():
+            self._scene.addPath(stub_path, stub_pen)
 
         room_pen = QPen(QColor("#C9D1D9"), 1.5)
         path_pen = QPen(QColor("#58A6FF"), 2.2)
@@ -507,3 +521,4 @@ class MapCanvas(QGraphicsView):
                     self.smooth_center_on(cx, cy, animate=True)
             elif is_path:
                 rect_item.setZValue(5)
+
