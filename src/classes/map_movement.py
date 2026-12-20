@@ -331,12 +331,14 @@ class MoveController:
                 for _ in range(idx + 1):
                     self.queue.popleft()
                 db.set_room_name(move.created_room_id, short_desc)
+                self.panel.auto_fill_room_color(move.created_room_id, short_desc)
                 self._set_active_room(move.created_room_id, center=True, render=False)
                 if exits:
                     self.panel.record_exits(exits, force=True)
                 else:
                     self.panel.schedule_render(center_on_active=True, force_rebuild=True)
                 return move.created_room_id
+
 
         # 2. Consume oldest pending move cleanly without jumping or aborting on late/day-night MXP
         if self.queue:
