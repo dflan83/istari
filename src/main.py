@@ -499,6 +499,7 @@ class MudClient(QMainWindow):
 
         self.autoMapPanel = AutoMapPanel(self)
         self.paths.resolve_direction = self.autoMapPanel.mover.resolve_direction
+        self.paths.on_recording_changed = self.autoMapPanel.set_path_recording_active
         self.autoMapPanel.send_command = self.commandEntered.emit
         self.commandEntered.connect(self.autoMapPanel.queue_command)
         self.cmd_parser.walk_handler = self.autoMapPanel.walk_to

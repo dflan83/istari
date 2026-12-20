@@ -95,6 +95,7 @@ class PathManager(QObject):
         variables: VariableManager | None = None,
         send_command: Callable[[str], None] | None = None,
         resolve_direction: Callable[[str], str | None] | None = None,
+        on_recording_changed: Callable[[bool], None] | None = None,
         parent: QObject | None = None,
     ):
         super().__init__(parent)
@@ -184,6 +185,8 @@ class PathManager(QObject):
             self.steps.clear()
             self.cursor = 0
             self.recording = True
+            if self.on_recording_changed is not None:
+                self.on_recording_changed(True)
             return (
                 True,
                 (
@@ -197,6 +200,8 @@ class PathManager(QObject):
         if sub == "stop":
             was_rec = self.recording
             self.recording = False
+            if self.on_recording_changed is not None:
+                self.on_recording_changed(False)
             if not interactive:
                 return True, "", []
             if was_rec:
@@ -210,6 +215,8 @@ class PathManager(QObject):
             self.steps.clear()
             self.cursor = 0
             self.recording = False
+            if self.on_recording_changed is not None:
+                self.on_recording_changed(False)
             return True, ("[Path] Cleared." if interactive else ""), []
 
         if sub == "insert":
