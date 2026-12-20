@@ -302,6 +302,23 @@ class MapDB:
             )
         self._commit()
 
+    def move_rooms_by_delta(
+        self, obj_ids: list[int], dx: int, dy: int
+    ) -> None:
+        if not obj_ids or (dx == 0 and dy == 0):
+            return
+        unique_ids = list({int(oid) for oid in obj_ids})
+        placeholders = ",".join("?" for _ in unique_ids)
+        self.conn.execute(
+            f"""
+            UPDATE ObjectTbl
+            SET X = X + ?, Y = Y + ?
+            WHERE ObjID IN ({placeholders})
+            """,
+            [int(dx), int(dy), *unique_ids],
+        )
+        self._commit()
+
     def update_room(
         self,
         obj_id: int,

@@ -104,10 +104,15 @@ class AutoMapPanel(QWidget):
         self.btn_room_edit = QPushButton("Room Edit", self.tool_bar)
         self.btn_room_edit.setCheckable(True)
 
+        self.btn_select = QPushButton("Select", self.tool_bar)
+        self.btn_select.setCheckable(True)
+
         tool_layout.addWidget(self.btn_mode)
         tool_layout.addWidget(self.btn_grid_snap)
         tool_layout.addWidget(self.btn_room_edit)
+        tool_layout.addWidget(self.btn_select)
         tool_layout.addStretch(1)
+
 
         self.status_bar = QWidget(self)
         self.status_bar.setObjectName("mapStatusBar")
@@ -166,7 +171,11 @@ class AutoMapPanel(QWidget):
         self.canvas.can_edit = self._can_drag_rooms
         self.canvas.snap_to_grid = self.btn_grid_snap.isChecked
         self.canvas.on_room_moved = self._move_room
+        self.canvas.can_select = self.btn_select.isChecked
+        self.canvas.on_rooms_moved = self._move_rooms_bulk
+        self.btn_select.toggled.connect(self._on_select_toggled)
         layout.addWidget(self.canvas, 1)
+
 
         self.btn_room_edit.toggled.connect(self._on_room_edit_toggled)
         self.canvas.on_room_clicked = self._load_room_editor
@@ -303,6 +312,13 @@ class AutoMapPanel(QWidget):
     def _on_mode_toggled(self, create_enabled: bool) -> None:
         if not create_enabled:
             self.btn_room_edit.setChecked(False)
+            self.btn_select.setChecked(False)
+
+    def _on_select_toggled(self, checked: bool) -> None:
+        if checked and not self.btn_mode.isChecked():
+            self.btn_mode.setChecked(True)
+        elif not checked:
+            self.canvas.clear_selection()
 
     def _can_drag_rooms(self) -> bool:
         return self.btn_mode.isChecked() or self.btn_room_edit.isChecked()
@@ -313,6 +329,14 @@ class AutoMapPanel(QWidget):
         self.map_db.update_room_coords(obj_id, new_x, new_y)
         self.render_map(center_on_active=False, force_rebuild=True)
         self._load_room_editor(obj_id)
+
+    def _move_rooms_bulk(
+        self, obj_ids: list[int], dx: int, dy: int
+    ) -> None:
+        if self.map_db is None or not obj_ids:
+            return
+        self.map_db.move_rooms_by_delta(obj_ids, dx, dy)
+        self.render_map(center_on_active=False, force_rebuild=True)
 
     def _default_dialog_target(self) -> str:
         filename = f"{self.default_map_name}{MAP_EXTENSION}"
@@ -534,7 +558,8 @@ class AutoMapPanel(QWidget):
             center_on_active=center_on_active,
             path_room_ids=self.mover.walk_path_ids,
         )
-
+        if not getattr(self.map_db, "_rx_graph_cache", None):
+            QTimer.singleShot(50, self._prewarm_pathfinder)
 
     def get_map_variables(self) -> dict[str, object]:
         return self.commands.get_map_variables()
