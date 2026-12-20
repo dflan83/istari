@@ -37,6 +37,7 @@ if str(ROOT) not in sys.path:
 
 from src.classes.alias import AliasManager
 from src.classes.ansi import AnsiParser
+from src.classes.app_icon import configure_app_icon
 from src.classes.automap import AutoMapPanel
 from src.classes.classes import ClassManager, parse_args
 from src.classes.cmdparser import CmdParser
@@ -249,6 +250,7 @@ class MudClient(QMainWindow):
         self._password_prompt: str = "password"
         self._login_stage: str = "idle"
         self.setWindowFlag(Qt.WindowType.FramelessWindowHint)
+        self.setWindowIcon(QApplication.windowIcon())
         self.host = host
         self.port = port
         self.mxp_links_enabled = False
@@ -896,6 +898,7 @@ class MudClient(QMainWindow):
 
 if __name__ == "__main__":
     app = QApplication(sys.argv)
+    configure_app_icon(app)
     mud_client = MudClient()
     app.aboutToQuit.connect(mud_client.disconnect_session)
     mud_client.show()
