@@ -412,6 +412,19 @@ HELP_ENTRIES: tuple[HelpEntry, ...] = (
         related=("nodir", "ok", "stop"),
     ),
     HelpEntry(
+        name="move",
+        category="Navigation",
+        syntax="#move {direction}",
+        summary="Move the automap marker one step along a mapped exit without sending to the MUD.",
+        details=(
+            "Updates your current map room when forced to move by the server (such as\n"
+            "wimpy/fleeing, knockback, or currents) without sending a command to the MUD.\n"
+            "Example trigger: #trigger {You flee (%w)!} {#move {%1}}"
+        ),
+        related=("teleport", "ok", "nodir", "nomap"),
+    ),
+    
+    HelpEntry(
         name="teleport",
         category="Automapper",
         syntax="#teleport {room_id | room_tag | room_name}",
