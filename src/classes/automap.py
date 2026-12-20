@@ -101,27 +101,34 @@ class AutoMapPanel(QWidget):
         self.btn_grid_snap.setCheckable(True)
         self.btn_grid_snap.setChecked(True)
 
-        self.lbl_z_level = QLabel("Z: 0", self.tool_bar)
-        self.lbl_z_level.setObjectName("mapZLabel")
-
         self.btn_room_edit = QPushButton("Room Edit", self.tool_bar)
         self.btn_room_edit.setCheckable(True)
 
-        self.lbl_location = QLabel("Zone: —  Room: —", self.tool_bar)
+        tool_layout.addWidget(self.btn_mode)
+        tool_layout.addWidget(self.btn_grid_snap)
+        tool_layout.addWidget(self.btn_room_edit)
+        tool_layout.addStretch(1)
+
+        self.status_bar = QWidget(self)
+        self.status_bar.setObjectName("mapStatusBar")
+        status_layout = QHBoxLayout(self.status_bar)
+        status_layout.setContentsMargins(6, 3, 6, 4)
+        status_layout.setSpacing(6)
+
+        self.lbl_coords = QLabel("X: —  Y: —  Z: —", self.status_bar)
+        self.lbl_coords.setObjectName("mapCoordsLabel")
+
+        self.lbl_location = QLabel("Zone: —  Room: —", self.status_bar)
         self.lbl_location.setObjectName("mapLocationLabel")
         self.lbl_location.setSizePolicy(
             QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
         )
 
-        tool_layout.addWidget(self.btn_mode)
-        tool_layout.addWidget(self.btn_grid_snap)
-        tool_layout.addWidget(self.lbl_z_level)
-        tool_layout.addWidget(self.btn_room_edit)
-        tool_layout.addWidget(self.lbl_location, 1)
+        status_layout.addWidget(self.lbl_coords)
+        status_layout.addWidget(self.lbl_location, 1)
 
-        self.tool_bar.setStyleSheet(
-            """
-            #mapToolBar {
+        bar_style = """
+            #mapToolBar, #mapStatusBar {
                 background-color: #1E222A;
                 border-bottom: 1px solid #2F3542;
             }
@@ -137,7 +144,7 @@ class AutoMapPanel(QWidget):
                 color: #E6EDF3;
                 border: 1px solid #58A6FF;
             }
-            #mapZLabel {
+            #mapCoordsLabel {
                 background-color: #252A34;
                 color: #C9D1D9;
                 border: 1px solid #3A4150;
@@ -148,9 +155,12 @@ class AutoMapPanel(QWidget):
                 color: #C9D1D9;
                 padding-left: 6px;
             }
-            """
-        )
+        """
+        self.tool_bar.setStyleSheet(bar_style)
+        self.status_bar.setStyleSheet(bar_style)
         layout.addWidget(self.tool_bar)
+        layout.addWidget(self.status_bar)
+
         self.canvas = MapCanvas(self)
         self.canvas.on_room_double_clicked = lambda oid: self.walk_to(str(oid))
         self.canvas.can_edit = self._can_drag_rooms
@@ -471,6 +481,7 @@ class AutoMapPanel(QWidget):
         if self.map_db is None or self.active_room_id is None:
             self._rendered_zone_id = None
             self._rendered_z = None
+            self.lbl_coords.setText("X: —  Y: —  Z: —")
             self.lbl_location.setText("Zone: —  Room: —")
             self.lbl_location.setToolTip("")
             self.canvas.render_level(list(), list(), None)
@@ -479,13 +490,16 @@ class AutoMapPanel(QWidget):
         if active_room is None:
             self._rendered_zone_id = None
             self._rendered_z = None
+            self.lbl_coords.setText("X: —  Y: —  Z: —")
             self.lbl_location.setText("Zone: —  Room: —")
             self.lbl_location.setToolTip("")
             self.canvas.render_level(list(), list(), None)
             return
+        x = int(active_room["X"])
+        y = int(active_room["Y"])
         z = int(active_room["Z"])
         zone_id = int(active_room["ZoneID"])
-        self.lbl_z_level.setText(f"Z: {z}")
+        self.lbl_coords.setText(f"X: {x}  Y: {y}  Z: {z}")
         if not self.mover.is_speedwalking:
             zone_name = str(active_room["ZoneName"] or "—")
             room_name = str(active_room["RoomName"] or "—")
@@ -503,8 +517,8 @@ class AutoMapPanel(QWidget):
                 self.canvas.set_path_highlight(self.mover.walk_path_ids)
             if self.canvas.move_active_marker(
                 self.active_room_id,
-                int(active_room["X"]),
-                int(active_room["Y"]),
+                x,
+                y,
                 center_on_active=center_on_active,
             ):
                 return
