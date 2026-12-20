@@ -16,6 +16,7 @@ MAP_COMMANDS = frozenset(
         "#teleport",
         "#delroom",
         "#roomid",
+        "#unroomid",
         "#roomzone",
         "#roomname",
         "#roomflag",
@@ -213,6 +214,12 @@ class MapCommandHandler:
             self.panel.render_map(center_on_active=False)
             self.panel._load_room_editor(cur_id)
             return True, f"[Map] Room #{cur_id} RoomID set to '{new_tag}'."
+
+        if cmd == "#unroomid":
+            db.set_room_id(cur_id,"")
+            self.panel.render_map(center_on_active=False)
+            self.panel._load_room_editor(cur_id)
+            return True, f"[Map] Room #{cur_id} RoomID has been cleared."
 
         if cmd == "#roomzone":
             if not tokens:

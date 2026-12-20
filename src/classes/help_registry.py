@@ -467,7 +467,15 @@ HELP_ENTRIES: tuple[HelpEntry, ...] = (
         syntax="#roomid [tag]",
         summary="View or set the custom string tag (e.g., 'bree') on the current room.",
         details="Sets RoomID so you can #walk or #teleport by short tag name.",
-        related=("roomname", "roomzone", "teleport", "%roomfind"),
+        related=("unroomid", "roomname", "roomzone", "teleport", "%roomfind"),
+    ),
+    HelpEntry(
+        name="unroomid",
+        category="Automapper",
+        syntax="#unroomid",
+        summary="Clear the custom RoomID tag from the current room.",
+        details="Removes the RoomID tag on the active room so it is no longer matched by tag.",
+        related=("roomid", "teleport", "%roomfind"),
     ),
     HelpEntry(
         name="roomname",
