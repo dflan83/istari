@@ -35,6 +35,10 @@ class MapCanvas(QGraphicsView):
         self._brush_path = QBrush(QColor("#243447"))
         self._pen_active = QPen(QColor("#D4AF37"), 2.5)
         self._brush_active = QBrush(QColor("#3E4C5E"))
+        self._pen_selected = QPen(
+            QColor("#38BDF8"), 2.2, Qt.PenStyle.DashLine
+        )
+        self._brush_selected = QBrush(QColor("#1E3A5F"))
         self._scene = QGraphicsScene(self)
         self.setScene(self._scene)
         self.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -43,16 +47,25 @@ class MapCanvas(QGraphicsView):
             QGraphicsView.ViewportUpdateMode.FullViewportUpdate
         )
         self.can_edit: Callable[[], bool] = lambda: False
+        self.can_select: Callable[[], bool] = lambda: False
         self.snap_to_grid: Callable[[], bool] = lambda: True
         self.on_room_clicked: Callable[[int], None] = lambda _obj_id: None
         self.on_room_double_clicked: Callable[[int], None] = lambda _obj_id: None
         self.on_room_moved: Callable[[int, int, int], None] = (
             lambda _obj_id, _x, _y: None
         )
+        self.on_rooms_moved: Callable[[list[int], int, int], None] = (
+            lambda _obj_ids, _dx, _dy: None
+        )
         self.on_set_location: Callable[[int], None] = lambda _obj_id: None
         self._drag_room_id: int | None = None
         self._drag_start_grid: tuple[int, int] | None = None
         self._drag_ghost = None
+        self._selected_room_ids: set[int] = set()
+        self._group_ghosts: list[tuple[QGraphicsRectItem, QRectF]] = []
+        self._marquee_start: QPointF | None = None
+        self._marquee_base_selection: set[int] = set()
+        self._marquee_rect: QGraphicsRectItem | None = None
         self._has_centered: bool = False
         self._room_items: dict[int, QGraphicsRectItem] = {}
         self._path_room_ids: set[int] = set()
@@ -68,6 +81,32 @@ class MapCanvas(QGraphicsView):
         if isinstance(value, QPointF):
             self.centerOn(value)
 
+    def _apply_room_style(self, obj_id: int) -> None:
+        rect = self._room_items.get(obj_id)
+        if rect is None:
+            return
+        if obj_id == self._active_room_id:
+            rect.setPen(self._pen_active)
+            rect.setBrush(self._brush_active)
+            rect.setZValue(8)
+        elif obj_id in self._selected_room_ids:
+            rect.setPen(self._pen_selected)
+            rect.setBrush(self._brush_selected)
+            rect.setZValue(7)
+        elif obj_id in self._path_room_ids:
+            rect.setPen(self._pen_path)
+            rect.setBrush(self._brush_path)
+            rect.setZValue(5)
+        else:
+            rect.setPen(self._pen_normal)
+            rect.setBrush(self._brush_normal)
+            rect.setZValue(0)
+
+    def clear_selection(self) -> None:
+        old_ids = list(self._selected_room_ids)
+        self._selected_room_ids.clear()
+        for oid in old_ids:
+            self._apply_room_style(oid)
     def set_path_highlight(self, path_room_ids: set[int] | None) -> None:
         """Update path highlight styling in-place without rebuilding the scene."""
         new_ids = set(path_room_ids) if path_room_ids else set()
@@ -75,17 +114,7 @@ class MapCanvas(QGraphicsView):
         self._path_room_ids = new_ids
 
         for obj_id in changed:
-            rect = self._room_items.get(obj_id)
-            if rect is None:
-                continue
-            if obj_id in new_ids:
-                rect.setPen(self._pen_path)
-                rect.setBrush(self._brush_path)
-                rect.setZValue(5)
-            else:
-                rect.setPen(self._pen_normal)
-                rect.setBrush(self._brush_normal)
-                rect.setZValue(0)
+            self._apply_room_style(obj_id)
 
     def move_active_marker(
         self,
@@ -105,18 +134,10 @@ class MapCanvas(QGraphicsView):
             return False
 
         old_id = self._active_room_id
-        if old_id is not None and old_id != new_active_id:
-            old_rect = self._room_items.get(old_id)
-            if old_rect is not None:
-                is_path = old_id in self._path_room_ids
-                old_rect.setPen(self._pen_path if is_path else self._pen_normal)
-                old_rect.setBrush(self._brush_path if is_path else self._brush_normal)
-                old_rect.setZValue(5 if is_path else 0)
-
-        new_rect.setPen(self._pen_active)
-        new_rect.setBrush(self._brush_active)
-        new_rect.setZValue(8)
         self._active_room_id = new_active_id
+        if old_id is not None and old_id != new_active_id:
+            self._apply_room_style(old_id)
+        self._apply_room_style(new_active_id)
 
         cx = grid_x * self.GRID_STEP
         cy = -grid_y * self.GRID_STEP
@@ -174,7 +195,6 @@ class MapCanvas(QGraphicsView):
             stem_h = 3.8
             half_head = head_w / 2.0
             half_stem = stem_w / 2.0
-
             if direction == "u":
                 mid_x = cx + half - pad - half_head
                 top_y = cy - half + pad
@@ -277,43 +297,124 @@ class MapCanvas(QGraphicsView):
                     event.accept()
                     return
         super().mouseDoubleClickEvent(event)
+    def keyPressEvent(self, event) -> None:
+        if event.key() == Qt.Key.Key_Escape and (
+            self._selected_room_ids or self._marquee_rect is not None
+        ):
+            self._cleanup_drag_visuals()
+            self.clear_selection()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def _cleanup_drag_visuals(self) -> None:
+        if self._drag_ghost is not None:
+            self._scene.removeItem(self._drag_ghost)
+            self._drag_ghost = None
+        for ghost, _orig in self._group_ghosts:
+            self._scene.removeItem(ghost)
+        self._group_ghosts.clear()
+        if self._marquee_rect is not None:
+            self._scene.removeItem(self._marquee_rect)
+            self._marquee_rect = None
+        self._marquee_start = None
+        self._drag_room_id = None
+        self._drag_start_grid = None
+        self.unsetCursor()
 
     def mouseMoveEvent(self, event) -> None:
-        if self._drag_room_id is not None and self._drag_ghost is not None:
-            scene_pos = self.mapToScene(event.position().toPoint())
-            half = self.ROOM_SIZE / 2.0
-            if self.snap_to_grid():
-                gx = round(scene_pos.x() / self.GRID_STEP)
-                gy = round(-scene_pos.y() / self.GRID_STEP)
-                self._drag_ghost.setRect(
-                    gx * self.GRID_STEP - half,
-                    -gy * self.GRID_STEP - half,
-                    self.ROOM_SIZE,
-                    self.ROOM_SIZE,
-                )
-            else:
-                self._drag_ghost.setRect(
-                    scene_pos.x() - half,
-                    scene_pos.y() - half,
-                    self.ROOM_SIZE,
-                    self.ROOM_SIZE,
-                )
+        scene_pos = self.mapToScene(event.position().toPoint())
+        if self._marquee_start is not None and self._marquee_rect is not None:
+            sel_rect = QRectF(self._marquee_start, scene_pos).normalized()
+            self._marquee_rect.setRect(sel_rect)
+            hit_ids: set[int] = set()
+            for oid, item in self._room_items.items():
+                if sel_rect.intersects(item.rect()):
+                    hit_ids.add(oid)
+            new_sel = self._marquee_base_selection | hit_ids
+            if new_sel != self._selected_room_ids:
+                changed = self._selected_room_ids ^ new_sel
+                self._selected_room_ids = new_sel
+                for oid in changed:
+                    self._apply_room_style(oid)
+            event.accept()
+            return
+
+        if self._drag_room_id is not None and self._drag_start_grid is not None:
+            gx = round(scene_pos.x() / self.GRID_STEP)
+            gy = round(-scene_pos.y() / self.GRID_STEP)
+            dx = gx - self._drag_start_grid[0]
+            dy = gy - self._drag_start_grid[1]
+            if self._group_ghosts:
+                off_x = dx * self.GRID_STEP
+                off_y = -dy * self.GRID_STEP
+                for ghost, orig_rect in self._group_ghosts:
+                    ghost.setRect(orig_rect.translated(off_x, off_y))
+            elif self._drag_ghost is not None:
+                half = self.ROOM_SIZE / 2.0
+                if self.snap_to_grid():
+                    self._drag_ghost.setRect(
+                        gx * self.GRID_STEP - half,
+                        -gy * self.GRID_STEP - half,
+                        self.ROOM_SIZE,
+                        self.ROOM_SIZE,
+                    )
+                else:
+                    self._drag_ghost.setRect(
+                        scene_pos.x() - half,
+                        scene_pos.y() - half,
+                        self.ROOM_SIZE,
+                        self.ROOM_SIZE,
+                    )
             event.accept()
             return
         super().mouseMoveEvent(event)
+
     def mousePressEvent(self, event) -> None:
-        if event.button() == Qt.MouseButton.LeftButton and self.can_edit():
+        if event.button() == Qt.MouseButton.LeftButton and (
+            self.can_edit() or self.can_select()
+        ):
             scene_pos = self.mapToScene(event.position().toPoint())
+            clicked_id: int | None = None
             for item in self._scene.items(scene_pos):
                 obj_id = item.data(0)
                 if obj_id is not None:
-                    self._drag_room_id = int(obj_id)
-                    gx = round(scene_pos.x() / self.GRID_STEP)
-                    gy = round(-scene_pos.y() / self.GRID_STEP)
-                    self._drag_start_grid = (gx, gy)
+                    clicked_id = int(obj_id)
+                    break
+
+            shift_held = bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
+            if clicked_id is not None:
+                if self.can_select() and shift_held:
+                    if clicked_id in self._selected_room_ids:
+                        self._selected_room_ids.remove(clicked_id)
+                    else:
+                        self._selected_room_ids.add(clicked_id)
+                    self._apply_room_style(clicked_id)
+                    event.accept()
+                    return
+                self._drag_room_id = clicked_id
+                gx = round(scene_pos.x() / self.GRID_STEP)
+                gy = round(-scene_pos.y() / self.GRID_STEP)
+                self._drag_start_grid = (gx, gy)
+                ghost_pen = QPen(QColor("#58A6FF"), 1.5, Qt.PenStyle.DashLine)
+                ghost_brush = QBrush(QColor(88, 166, 255, 50))
+
+                if (
+                    clicked_id in self._selected_room_ids
+                    and len(self._selected_room_ids) > 1
+                ):
+                    self._group_ghosts.clear()
+                    for oid in self._selected_room_ids:
+                        r_item = self._room_items.get(oid)
+                        if r_item is not None:
+                            orig = r_item.rect()
+                            g = self._scene.addRect(orig, ghost_pen, ghost_brush)
+                            g.setZValue(20)
+                            self._group_ghosts.append((g, orig))
+                else:
+                    if clicked_id not in self._selected_room_ids:
+                        self.clear_selection()
                     half = self.ROOM_SIZE / 2.0
-                    ghost_pen = QPen(QColor("#58A6FF"), 1.5, Qt.PenStyle.DashLine)
-                    ghost_brush = QBrush(QColor(88, 166, 255, 50))
                     self._drag_ghost = self._scene.addRect(
                         gx * self.GRID_STEP - half,
                         -gy * self.GRID_STEP - half,
@@ -323,38 +424,57 @@ class MapCanvas(QGraphicsView):
                         ghost_brush,
                     )
                     self._drag_ghost.setZValue(20)
-                    self.setCursor(Qt.CursorShape.ClosedHandCursor)
-                    event.accept()
-                    return
+                self.setCursor(Qt.CursorShape.ClosedHandCursor)
+                event.accept()
+                return
+
+            if self.can_select():
+                if not shift_held:
+                    self.clear_selection()
+                self._marquee_base_selection = set(self._selected_room_ids)
+                self._marquee_start = scene_pos
+                box_pen = QPen(QColor("#58A6FF"), 1.5, Qt.PenStyle.DashLine)
+                box_brush = QBrush(QColor(88, 166, 255, 35))
+                self._marquee_rect = self._scene.addRect(
+                    QRectF(scene_pos, scene_pos), box_pen, box_brush
+                )
+                self._marquee_rect.setZValue(25)
+                event.accept()
+                return
         super().mousePressEvent(event)
 
     def mouseReleaseEvent(self, event) -> None:
-        if (
-            event.button() == Qt.MouseButton.LeftButton
-            and self._drag_room_id is not None
-        ):
-            self.unsetCursor()
-            if self._drag_ghost is not None:
-                self._scene.removeItem(self._drag_ghost)
-                self._drag_ghost = None
-            scene_pos = self.mapToScene(event.position().toPoint())
-            if self.snap_to_grid():
-                new_x = round(scene_pos.x() / self.GRID_STEP)
-                new_y = round(-scene_pos.y() / self.GRID_STEP)
-            else:
-                new_x = int(scene_pos.x() / self.GRID_STEP)
-                new_y = int(-scene_pos.y() / self.GRID_STEP)
-            obj_id = self._drag_room_id
-            start = self._drag_start_grid
-            self._drag_room_id = None
-            self._drag_start_grid = None
-            if start is not None:
-                if (new_x, new_y) != start:
-                    self.on_room_moved(obj_id, new_x, new_y)
+        if event.button() == Qt.MouseButton.LeftButton:
+            if self._marquee_rect is not None:
+                self._cleanup_drag_visuals()
+                event.accept()
+                return
+
+            if self._drag_room_id is not None:
+                scene_pos = self.mapToScene(event.position().toPoint())
+                if self.snap_to_grid():
+                    new_x = round(scene_pos.x() / self.GRID_STEP)
+                    new_y = round(-scene_pos.y() / self.GRID_STEP)
                 else:
-                    self.on_room_clicked(obj_id)
-            event.accept()
-            return
+                    new_x = int(scene_pos.x() / self.GRID_STEP)
+                    new_y = int(-scene_pos.y() / self.GRID_STEP)
+                obj_id = self._drag_room_id
+                start = self._drag_start_grid
+                was_group = bool(self._group_ghosts)
+                selected_copy = list(self._selected_room_ids)
+                self._cleanup_drag_visuals()
+                if start is not None:
+                    dx = new_x - start[0]
+                    dy = new_y - start[1]
+                    if (dx, dy) != (0, 0):
+                        if was_group and len(selected_copy) > 1:
+                            self.on_rooms_moved(selected_copy, dx, dy)
+                        else:
+                            self.on_room_moved(obj_id, new_x, new_y)
+                    else:
+                        self.on_room_clicked(obj_id)
+                event.accept()
+                return
         super().mouseReleaseEvent(event)
 
     def contextMenuEvent(self, event) -> None:
@@ -399,6 +519,10 @@ class MapCanvas(QGraphicsView):
         path_room_ids: set[int] | None = None,
     ) -> None:
         self._scene.setItemIndexMethod(QGraphicsScene.ItemIndexMethod.NoIndex)
+        self._drag_ghost = None
+        self._group_ghosts.clear()
+        self._marquee_rect = None
+        self._marquee_start = None
         self._scene.clear()
         self._room_items.clear()
         self._player_marker = None
@@ -502,15 +626,22 @@ class MapCanvas(QGraphicsView):
         if not stub_path.isEmpty():
             self._scene.addPath(stub_path, stub_pen)
 
-        highlighted = self._path_room_ids    
+        highlighted = self._path_room_ids
         for room in rooms:
             obj_id = int(room["ObjID"])
             room_zone_id = int(room["ZoneID"])
             cx, cy = centers[obj_id]
             is_active = obj_id == active_room_id
+            is_selected = obj_id in self._selected_room_ids
             is_path = obj_id in highlighted
-            pen = self._pen_active if is_active else (self._pen_path if is_path else self._pen_normal)
-            brush = self._brush_active if is_active else (self._brush_path if is_path else self._brush_normal)
+            if is_active:
+                pen, brush = self._pen_active, self._brush_active
+            elif is_selected:
+                pen, brush = self._pen_selected, self._brush_selected
+            elif is_path:
+                pen, brush = self._pen_path, self._brush_path
+            else:
+                pen, brush = self._pen_normal, self._brush_normal
             rect_item = self._scene.addRect(
                 cx - half,
                 cy - half,
@@ -555,5 +686,7 @@ class MapCanvas(QGraphicsView):
                 self._player_marker.setZValue(10)
                 if center_on_active:
                     self.smooth_center_on(cx, cy, animate=True)
+            elif is_selected:
+                rect_item.setZValue(7)
             elif is_path:
                 rect_item.setZValue(5)
