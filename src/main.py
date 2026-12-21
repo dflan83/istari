@@ -537,6 +537,14 @@ class MudClient(QMainWindow):
             "host": self.host,
             "port": self.port,
             "profile": self.profile_name or "",
+            "pathpos": self.paths.cursor if hasattr(self, "paths") else 0,
+            "pathsize": len(self.paths.steps) if hasattr(self, "paths") else 0,
+            "walking": (
+                1
+                if hasattr(self, "autoMapPanel")
+                and self.autoMapPanel.mover.is_speedwalking
+                else 0
+            ),
         }
         if hasattr(self, "autoMapPanel"):
             data.update(self.autoMapPanel.get_map_variables())

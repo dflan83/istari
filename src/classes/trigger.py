@@ -7,7 +7,7 @@ from src.classes.classes import (
     ClassManager,
     normalize_class_path,
     parse_args,
-    validate_class_path
+    validate_class_path,
 )
 from src.classes.cleanup import Cleanup
 
@@ -80,6 +80,7 @@ class Trigger:
     group: str = "always"
     options: frozenset[str] = frozenset()
     oneshot: bool = False
+    ephemeral: bool = False
     enabled: bool = True
     compiled: re.Pattern[str] | None = None
 
@@ -157,23 +158,21 @@ class TriggerManager:
                     if len(tokens) >= 3 and tokens[2].strip()
                     else active_group
                 )
-                opts = (
-                    frozenset(_parse_options(tokens[3]))
-                    if len(tokens) >= 4
-                    else frozenset()
-                )
+                raw_opts = _parse_options(tokens[3]) if len(tokens) >= 4 else set()
+                is_oneshot = "oneshot" in raw_opts
+                opts = frozenset(raw_opts - {"oneshot", "temp"})
                 self._triggers.append(
                     Trigger(
                         pattern=pattern,
                         body=body,
                         group=group,
                         options=opts,
-                        oneshot=False,
+                        oneshot=is_oneshot,
+                        ephemeral=False,
                         enabled="disable" not in opts,
                     )
                 )
         self.cleanup.prune_empty_folders()
-
     def _save_group(self, group: str):
         if self.triggers_dir is None:
             return
@@ -182,9 +181,12 @@ class TriggerManager:
         target.parent.mkdir(parents=True, exist_ok=True)
         lines: list[str] = []
         for trig in self._triggers:
-            if trig.group != norm or trig.oneshot:
+            if trig.group != norm or trig.ephemeral:
                 continue
-            opt_part = f" {{{'|'.join(sorted(trig.options))}}}" if trig.options else ""
+            save_opts = set(trig.options)
+            if trig.oneshot:
+                save_opts.add("oneshot")
+            opt_part = f" {{{'|'.join(sorted(save_opts))}}}" if save_opts else ""
             lines.append(
                 f"#trigger {{{trig.pattern}}} {{{trig.body}}} {{{trig.group}}}{opt_part}"
             )
@@ -226,7 +228,7 @@ class TriggerManager:
         for grp in touched_groups:
             self._save_group(grp)
         return removed
-        
+
     def add(
         self,
         pattern: str,
@@ -234,6 +236,7 @@ class TriggerManager:
         group: str = "always",
         options: set[str] | None = None,
         oneshot: bool = False,
+        ephemeral: bool = False,
     ) -> Trigger:
         clean_group = self._register_class(group)
         opts = frozenset(options or ())
@@ -243,10 +246,11 @@ class TriggerManager:
             group=clean_group,
             options=opts,
             oneshot=oneshot,
+            ephemeral=ephemeral,
             enabled="disable" not in opts,
         )
         self._triggers.append(trig)
-        if not oneshot:
+        if not ephemeral:
             self._save_group(clean_group)
         return trig
 
@@ -254,7 +258,7 @@ class TriggerManager:
         for idx, trig in enumerate(self._triggers):
             if trig.pattern == pattern:
                 removed = self._triggers.pop(idx)
-                if not removed.oneshot:
+                if not removed.ephemeral:
                     self._save_group(removed.group)
                 return True
         return False
@@ -276,8 +280,10 @@ class TriggerManager:
             rows: list[str] = []
             for t in self._triggers:
                 flags: list[str] = []
-                if t.oneshot:
+                if t.ephemeral:
                     flags.append("temp")
+                elif t.oneshot:
+                    flags.append("oneshot")
                 if not self._is_active(t):
                     flags.append("disabled")
                 flags.extend(sorted(t.options - {"disable"}))
@@ -304,24 +310,74 @@ class TriggerManager:
                 if not ok:
                     return True, err_or_group
                 opts = _parse_options(tokens[3]) if len(tokens) >= 4 else set()
-                trig = self.add(pattern, body, group=err_or_group, options=opts, oneshot=False)
+                is_oneshot = "oneshot" in opts or "temp" in opts
+                opts -= {"oneshot", "temp"}
+                trig = self.add(
+                    pattern,
+                    body,
+                    group=err_or_group,
+                    options=opts,
+                    oneshot=is_oneshot,
+                    ephemeral=False,
+                )
                 if not interactive:
                     return True, ""
+                tag = " (oneshot)" if is_oneshot else ""
                 return (
                     True,
-                    f"[Triggers] Added [{trig.group}]: {{{trig.pattern}}} -> {{{trig.body}}}",
+                    f"[Triggers] Added [{trig.group}]{tag}: {{{trig.pattern}}} -> {{{trig.body}}}",
                 )
-
         if lower.startswith("#temp "):
             tokens = parse_args(stripped[6:].strip())
             if len(tokens) < 2:
-                return True, "[Triggers] Usage: #temp {pattern} {command}"
-            trig = self.add(tokens[0], tokens[1], group="always", oneshot=True)
+                return True, "[Triggers] Usage: #temp {pattern} {command} [options]"
+            opts = _parse_options(tokens[2]) if len(tokens) >= 3 else set()
+            opts -= {"oneshot", "temp"}
+            trig = self.add(
+                tokens[0],
+                tokens[1],
+                group="always",
+                options=opts,
+                oneshot=True,
+                ephemeral=True,
+            )
             if not interactive:
                 return True, ""
             return (
                 True,
                 f"[Triggers] Added [temp]: {{{trig.pattern}}} -> {{{trig.body}}}",
+            )
+
+        if lower.startswith("#oneshot "):
+            tokens = parse_args(stripped[9:].strip())
+            if len(tokens) < 2:
+                return (
+                    True,
+                    "[Triggers] Usage: #oneshot {pattern} {command} [class] [options]",
+                )
+            group = (
+                tokens[2].strip()
+                if len(tokens) >= 3 and tokens[2].strip()
+                else "always"
+            )
+            ok, err_or_group = validate_class_path(group)
+            if not ok:
+                return True, err_or_group
+            opts = _parse_options(tokens[3]) if len(tokens) >= 4 else set()
+            opts -= {"oneshot", "temp"}
+            trig = self.add(
+                tokens[0],
+                tokens[1],
+                group=err_or_group,
+                options=opts,
+                oneshot=True,
+                ephemeral=False,
+            )
+            if not interactive:
+                return True, ""
+            return (
+                True,
+                f"[Triggers] Added [{trig.group}] (oneshot): {{{trig.pattern}}} -> {{{trig.body}}}",
             )
 
         for prefix in ("#untrigger ", "#untrig "):
@@ -333,7 +389,6 @@ class TriggerManager:
                 return True, f"[Triggers] '{target}' is not defined."
 
         return False, ""
-
 
     def process_text(self, plain_text: str) -> list[str]:
         """Match complete lines (plus partial prompts for `prompt` triggers)."""
@@ -370,9 +425,14 @@ class TriggerManager:
             if "notrig" in trig.options:
                 break
 
+        touched_groups: set[str] = set()
         for trig in to_remove:
             if trig in self._triggers:
                 self._triggers.remove(trig)
+                if not trig.ephemeral:
+                    touched_groups.add(trig.group)
+        for grp in touched_groups:
+            self._save_group(grp)
         return commands
 
     @staticmethod
@@ -382,4 +442,3 @@ class TriggerManager:
         for idx in range(len(groups), 0, -1):
             result = result.replace(f"%{idx}", groups[idx - 1] or "")
         return result
-
