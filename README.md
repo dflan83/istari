@@ -1,7 +1,7 @@
+[around_rivendell.webm](https://github.com/user-attachments/assets/ef04f295-dcee-4efe-a0b9-b92e1c84e584)
 # Istari MUD Client
 
 A modern, Python-based MUD client inspired by CMUD, featuring a fast scripting engine, SQLite-backed automapper, `rustworkx` pathfinding, MXP support, and customizable themes.
-[around_rivendell.webm](https://github.com/user-attachments/assets/ef04f295-dcee-4efe-a0b9-b92e1c84e584)
 ---
 ## Help Menu
 
