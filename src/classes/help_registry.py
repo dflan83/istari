@@ -161,18 +161,36 @@ HELP_ENTRIES: tuple[HelpEntry, ...] = (
             "Wildcards: * (any), ? (char), %d (digits), %n (signed int), %w (letters),\n"
             "           %a (alnum), %s (spaces), %x (non-space), ~ (escape).\n"
             "Captures:  %0 (full match), %1..%9 (parenthesized capture groups).\n"
-            "Options:   case | verbatim | regex | prompt | notrig | disable"
+            "Options:   case | verbatim | regex | prompt | notrig | disable | oneshot"
         ),
         aliases=("trig", "tr"),
-        related=("temp", "untrigger", "class"),
+        related=("oneshot", "temp", "untrigger", "class"),
+    ),
+    HelpEntry(
+        name="oneshot",
+        category="Scripting",
+        syntax="#oneshot {pattern} {command} [class] [options]",
+        summary="Create a persisted class-scoped trigger that deletes itself after firing once.",
+        details=(
+            "Defines a one-shot trigger inside [class] (default 'always') and saves it\n"
+            "to triggers.istar. Respects class toggles (#t+/#t-). Once matched, it fires\n"
+            "and removes itself from both memory and disk.\n"
+            "  #oneshot {You feel hungry.} {eat bread} {survival}\n"
+            "  #oneshot {^Welcome back!} {look} {always} {case}"
+        ),
+        related=("trigger", "temp", "untrigger", "class"),
     ),
     HelpEntry(
         name="temp",
         category="Scripting",
-        syntax="#temp {pattern} {command}",
-        summary="Create a one-shot trigger that removes itself after firing once.",
-        details="Shorthand for a single-use trigger in the 'always' class.",
-        related=("trigger", "untrigger"),
+        syntax="#temp {pattern} {command} [options]",
+        summary="Create a temporary global one-shot trigger (never saved to disk).",
+        details=(
+            "Creates an ephemeral one-shot trigger in 'always' that disappears after\n"
+            "firing once or when the client closes. Use #oneshot for class-scoped or\n"
+            "persisted one-shot triggers."
+        ),
+        related=("oneshot", "trigger", "untrigger"),
     ),
     HelpEntry(
         name="untrigger",
@@ -181,7 +199,7 @@ HELP_ENTRIES: tuple[HelpEntry, ...] = (
         summary="Remove a trigger matching the exact pattern string.",
         details="Removes the first trigger matching {pattern} and updates disk storage.",
         aliases=("untrig",),
-        related=("trigger", "temp"),
+        related=("trigger", "oneshot", "temp"),
     ),
     HelpEntry(
         name="class",
@@ -442,7 +460,7 @@ HELP_ENTRIES: tuple[HelpEntry, ...] = (
             "  #path zip / unzip            Compress or expand compact speedwalk notation."
         ),
         related=("walk", "safewalk", "slowwalk", "stop", "var"),
-    ),    
+    ),
     HelpEntry(
         name="teleport",
         category="Automapper",
@@ -541,7 +559,6 @@ HELP_ENTRIES: tuple[HelpEntry, ...] = (
         details="Resets RoomGraphicBorder so the room uses the default map border color.",
         related=("roomborder", "roomcolor"),
     ),
-
     HelpEntry(
         name="roomname",
         category="Automapper",
@@ -603,8 +620,8 @@ HELP_ENTRIES: tuple[HelpEntry, ...] = (
     HelpEntry(
         name="%sysvars",
         category="System Vars & Funcs",
-        syntax="%roomnum | %roomid | %roomname | %roomzone | %roomexits | %roomcoords | %roomcost | %roomnote | %roomtype | %roomalign | %host | %port | %profile",
-        summary="Built-in read-only system and current-room variables.",
+        syntax="%roomnum | %roomid | %roomname | %roomzone | %roomexits | %roomcoords | %roomcost | %roomnote | %roomtype | %roomalign | %pathpos | %pathsize | %walking | %host | %port | %profile",
+        summary="Built-in read-only system, path, and current-room variables.",
         details=(
             "Expand automatically in commands and #if/#math expressions:\n"
             "  %roomnum     Numeric ObjID of current room (0 if unmapped).\n"
@@ -615,9 +632,12 @@ HELP_ENTRIES: tuple[HelpEntry, ...] = (
             "  %roomcoords  [X, Y, Z] coordinates of current room.\n"
             "  %roomcost    Traversal cost of current room (alias: %roomweight).\n"
             "  %roomnote / %roomtype / %roomalign  Room metadata fields.\n"
+            "  %pathpos     Current cursor index in the active #path (0..%pathsize).\n"
+            "  %pathsize    Total number of steps in the active #path.\n"
+            "  %walking     1 while #walk/#safewalk/#slowwalk is active, else 0.\n"
             "  %host / %port / %profile            Active connection info."
         ),
-        related=("%roomfind", "%pathlen", "var"),
+        related=("%roomfind", "%pathlen", "path", "var"),
     ),
     HelpEntry(
         name="%roomfind",
