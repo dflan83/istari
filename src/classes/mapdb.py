@@ -222,6 +222,46 @@ class MapDB:
         zones = {int(r["ZoneID"]): str(r["ScriptClass"]).strip() for r in zone_rows}
         rooms = {int(r["ObjID"]): str(r["ScriptClass"]).strip() for r in room_rows}
         return zones, rooms
+    def clear_script_class_prefix(self, prefix: str) -> int:
+        """Clear ZoneTbl/ObjectTbl ScriptClass matching `prefix` or `prefix/*`."""
+        clean = prefix.strip()
+        if not clean:
+            return 0
+        sub = f"{clean}/%"
+        cur_z = self.conn.execute(
+            "UPDATE ZoneTbl SET ScriptClass = '' WHERE ScriptClass = ? OR ScriptClass LIKE ?",
+            (clean, sub),
+        )
+        cur_r = self.conn.execute(
+            "UPDATE ObjectTbl SET ScriptClass = '' WHERE ScriptClass = ? OR ScriptClass LIKE ?",
+            (clean, sub),
+        )
+        total = cur_z.rowcount + cur_r.rowcount
+        if total > 0:
+            self._commit()
+        return total
+
+    def prune_invalid_script_classes(self, valid_classes: set[str]) -> int:
+        """Clear any ZoneTbl/ObjectTbl ScriptClass not present in `valid_classes`."""
+        zones, rooms = self.get_script_bindings()
+        bad_zones = [zid for zid, cls in zones.items() if cls not in valid_classes]
+        bad_rooms = [oid for oid, cls in rooms.items() if cls not in valid_classes]
+        if not bad_zones and not bad_rooms:
+            return 0
+        for zid in bad_zones:
+            self.conn.execute(
+                "UPDATE ZoneTbl SET ScriptClass = '' WHERE ZoneID = ?",
+                (zid,),
+            )
+        for oid in bad_rooms:
+            self.conn.execute(
+                "UPDATE ObjectTbl SET ScriptClass = '' WHERE ObjID = ?",
+                (oid,),
+            )
+        self._commit()
+        return len(bad_zones) + len(bad_rooms)
+
+
     # --- Rooms (CRUD) ---
 
     def add_room(
