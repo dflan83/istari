@@ -1,7 +1,5 @@
 from __future__ import annotations
-
 from dataclasses import dataclass
-
 from src.classes.classes import parse_args
 
 
@@ -469,6 +467,19 @@ HELP_ENTRIES: tuple[HelpEntry, ...] = (
         details="Resolves {target} in the active map and sets the current map location.",
         related=("walk", "roomid", "%roomfind"),
     ),
+    HelpEntry(
+        name="find",
+        category="Automapper",
+        syntax="#find",
+        summary="Send the configured find command (default: glance) and sync to a unique room name.",
+        details=(
+            "Sends your configured find command (set in Options -> Find Command,\n"
+            "default 'glance') to refresh the current room's MXP name, then searches\n"
+            "the entire map database across all zones. If exactly one room matches,\n"
+            "your map location snaps to it; otherwise prints 'Unable to sync to map'."
+        ),
+        related=("teleport", "ok", "move", "%roomfind"),
+    ),    
     HelpEntry(
         name="delroom",
         category="Automapper",
