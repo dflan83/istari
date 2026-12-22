@@ -497,7 +497,7 @@ class MudClient(QMainWindow):
         leftLayout.addWidget(self.textEdit)
         leftLayout.addLayout(inputRow)
 
-        self.autoMapPanel = AutoMapPanel(self)
+        self.autoMapPanel = AutoMapPanel(self, class_manager=self.classes)
         self.paths.resolve_direction = self.autoMapPanel.mover.resolve_direction
         self.paths.on_recording_changed = self.autoMapPanel.set_path_recording_active
         self.autoMapPanel.send_command = self.commandEntered.emit
@@ -560,6 +560,8 @@ class MudClient(QMainWindow):
                     "roomnote": "",
                     "roomtype": "",
                     "roomalign": "neutral",
+                    "roomscript": "",
+                    "zonescript": "",
                     "roomexits": [],
                     "roomcoords": [],
                 }
@@ -619,6 +621,12 @@ class MudClient(QMainWindow):
             self.cmd_parser.variables = self.variables
             self.cmd_parser.timers = self.timers
 
+        if hasattr(self, "autoMapPanel"):
+            self.autoMapPanel._active_zone_script = ""
+            self.autoMapPanel._active_room_script = ""
+            self.autoMapPanel.class_manager = self.classes
+            self.autoMapPanel.sync_location_scripts()
+            
     def is_connected(self) -> bool:
         return self.mud_thread is not None and self.mud_thread.isRunning()
 

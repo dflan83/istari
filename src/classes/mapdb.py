@@ -4,7 +4,8 @@ import sqlite3
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS ZoneTbl (
     ZoneID INTEGER PRIMARY KEY AUTOINCREMENT,
-    Name TEXT NOT NULL UNIQUE
+    Name TEXT NOT NULL UNIQUE,
+    ScriptClass TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS ObjectTbl (
@@ -23,6 +24,7 @@ CREATE TABLE IF NOT EXISTS ObjectTbl (
     RoomAlign TEXT NOT NULL DEFAULT 'neutral',
     RoomGraphic TEXT NOT NULL DEFAULT '',
     RoomGraphicBorder TEXT NOT NULL DEFAULT '',
+    ScriptClass TEXT NOT NULL DEFAULT '',
     FOREIGN KEY (ZoneID) REFERENCES ZoneTbl(ZoneID)
 );
 
@@ -75,8 +77,16 @@ class MapDB:
         self._local_rev += 1
         self._rx_graph_cache.clear()
 
-
     def _migrate_schema(self) -> None:
+        zone_cols = {
+            row["name"]
+            for row in self.conn.execute("PRAGMA table_info(ZoneTbl)").fetchall()
+        }
+        if "ScriptClass" not in zone_cols:
+            self.conn.execute(
+                "ALTER TABLE ZoneTbl ADD COLUMN ScriptClass TEXT NOT NULL DEFAULT ''"
+            )
+
         obj_cols = {
             row["name"]
             for row in self.conn.execute("PRAGMA table_info(ObjectTbl)").fetchall()
@@ -103,6 +113,7 @@ class MapDB:
             ("RoomAlign", "TEXT NOT NULL DEFAULT 'neutral'"),
             ("RoomGraphic", "TEXT NOT NULL DEFAULT ''"),
             ("RoomGraphicBorder", "TEXT NOT NULL DEFAULT ''"),
+            ("ScriptClass", "TEXT NOT NULL DEFAULT ''"),
         ]
         for col, col_def in obj_migrations:
             if col not in obj_cols:
@@ -163,6 +174,7 @@ class MapDB:
 
     def save(self) -> None:
         self._commit()
+
     # --- Zones ---
 
     def ensure_zone(self, name: str) -> int:
@@ -182,9 +194,34 @@ class MapDB:
 
     def get_all_zones(self) -> list[sqlite3.Row]:
         return self.conn.execute(
-            "SELECT ZoneID, Name FROM ZoneTbl ORDER BY ZoneID"
+            "SELECT ZoneID, Name, ScriptClass FROM ZoneTbl ORDER BY ZoneID"
         ).fetchall()
 
+    def get_zone_script_class(self, zone_id: int) -> str:
+        row = self.conn.execute(
+            "SELECT ScriptClass FROM ZoneTbl WHERE ZoneID = ?",
+            (int(zone_id),),
+        ).fetchone()
+        return str(row["ScriptClass"]).strip() if row is not None else ""
+
+    def set_zone_script_class(self, zone_id: int, script_class: str) -> None:
+        self.conn.execute(
+            "UPDATE ZoneTbl SET ScriptClass = ? WHERE ZoneID = ?",
+            (script_class.strip(), int(zone_id)),
+        )
+        self._commit()
+
+    def get_script_bindings(self) -> tuple[dict[int, str], dict[int, str]]:
+        """Return ({zone_id: script_class}, {obj_id: script_class}) for non-empty bindings."""
+        zone_rows = self.conn.execute(
+            "SELECT ZoneID, ScriptClass FROM ZoneTbl WHERE ScriptClass != ''"
+        ).fetchall()
+        room_rows = self.conn.execute(
+            "SELECT ObjID, ScriptClass FROM ObjectTbl WHERE ScriptClass != ''"
+        ).fetchall()
+        zones = {int(r["ZoneID"]): str(r["ScriptClass"]).strip() for r in zone_rows}
+        rooms = {int(r["ObjID"]): str(r["ScriptClass"]).strip() for r in room_rows}
+        return zones, rooms
     # --- Rooms (CRUD) ---
 
     def add_room(
@@ -203,6 +240,7 @@ class MapDB:
         room_align: str = "neutral",
         room_graphic: str = "",
         room_graphic_border: str = "",
+        script_class: str = "",
     ) -> int:
         clean_align = room_align.strip().lower() or "neutral"
         cur = self.conn.execute(
@@ -210,9 +248,10 @@ class MapDB:
             INSERT INTO ObjectTbl (
                 ZoneID, RoomName, RoomID, X, Y, Z,
                 NoEnter, IsStub, RoomCost, RoomNote,
-                RoomType, RoomAlign, RoomGraphic, RoomGraphicBorder
+                RoomType, RoomAlign, RoomGraphic, RoomGraphicBorder,
+                ScriptClass
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 int(zone_id),
@@ -229,6 +268,7 @@ class MapDB:
                 clean_align,
                 room_graphic.strip(),
                 room_graphic_border.strip(),
+                script_class.strip(),
             ),
         )
         self._commit()
@@ -252,7 +292,7 @@ class MapDB:
     def get_room(self, obj_id: int) -> sqlite3.Row | None:
         return self.conn.execute(
             """
-            SELECT o.*, z.Name AS ZoneName
+            SELECT o.*, z.Name AS ZoneName, z.ScriptClass AS ZoneScriptClass
             FROM ObjectTbl o
             JOIN ZoneTbl z ON z.ZoneID = o.ZoneID
             WHERE o.ObjID = ?
@@ -336,6 +376,7 @@ class MapDB:
         room_align: str | None = None,
         room_graphic: str | None = None,
         room_graphic_border: str | None = None,
+        script_class: str | None = None,
     ) -> None:
         fields = [
             "ZoneID = ?",
@@ -377,6 +418,9 @@ class MapDB:
         if room_graphic_border is not None:
             fields.append("RoomGraphicBorder = ?")
             params.append(room_graphic_border.strip())
+        if script_class is not None:
+            fields.append("ScriptClass = ?")
+            params.append(script_class.strip())
 
         params.append(int(obj_id))
         self.conn.execute(
@@ -474,6 +518,13 @@ class MapDB:
         self.conn.execute(
             "UPDATE ObjectTbl SET RoomGraphicBorder = ? WHERE ObjID = ?",
             (room_graphic_border.strip(), int(obj_id)),
+        )
+        self._commit()
+
+    def set_room_script_class(self, obj_id: int, script_class: str) -> None:
+        self.conn.execute(
+            "UPDATE ObjectTbl SET ScriptClass = ? WHERE ObjID = ?",
+            (script_class.strip(), int(obj_id)),
         )
         self._commit()
     # --- Alternate / Day-Night Room Names (RoomNameTbl) ---
@@ -843,7 +894,8 @@ class MapDB:
             SELECT o.ObjID, o.ZoneID, z.Name AS ZoneName,
                    o.RoomName, o.RoomID, o.X, o.Y, o.Z,
                    o.NoEnter, o.IsStub, o.RoomCost, o.RoomNote,
-                   o.RoomType, o.RoomAlign, o.RoomGraphic, o.RoomGraphicBorder
+                   o.RoomType, o.RoomAlign, o.RoomGraphic, o.RoomGraphicBorder,
+                   o.ScriptClass
             FROM ObjectTbl o
             JOIN ZoneTbl z ON z.ZoneID = o.ZoneID
             WHERE {where_sql}
@@ -851,7 +903,6 @@ class MapDB:
             """,
             params,
         ).fetchall()
-
 
     def get_exits_for_rooms(self, room_ids: list[int]) -> list[sqlite3.Row]:
         if not room_ids:
@@ -882,4 +933,3 @@ class MapDB:
             """,
             [int(rid) for rid in room_ids],
         ).fetchall()
-

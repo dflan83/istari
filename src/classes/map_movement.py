@@ -75,7 +75,6 @@ class MoveController:
             self.walk_path_ids.clear()
             self.panel.schedule_render(center_on_active=False, force_rebuild=False)
 
-
     def resolve_direction(self, cmd: str) -> str | None:
         low = cmd.strip().lower()
         canon = CANONICAL_DIRS.get(low)
@@ -102,6 +101,7 @@ class MoveController:
             room = db.get_room(room_id)
             if room is not None:
                 self.panel.active_zone_id = int(room["ZoneID"])
+        self.panel.sync_location_scripts()
         if render:
             self.panel.schedule_render(
                 center_on_active=center, force_rebuild=force_rebuild
@@ -251,7 +251,6 @@ class MoveController:
                 created_exits=created_exits,
             )
         )
-
 
     def _undo_pending_move(self, move: PendingMove) -> None:
         db = self.panel.map_db
@@ -408,7 +407,6 @@ class MoveController:
             self.panel.record_exits(exits)
         return self.panel.active_room_id
 
-
     def _dispatch_next_walk_step(self) -> None:
         if not self.walk_steps:
             self.walk_verify_rooms = False
@@ -494,3 +492,4 @@ class MoveController:
         self.panel.schedule_render(center_on_active=True, force_rebuild=False)
         self._dispatch_next_walk_step()
         return True, f"[{self.walk_label}] {result.message}"
+

@@ -1,7 +1,7 @@
 from __future__ import annotations
 from typing import TYPE_CHECKING
 from PySide6.QtGui import QColor
-from src.classes.classes import parse_args
+from src.classes.classes import parse_args, validate_class_path
 from src.classes.map_constants import CANONICAL_DIRS, REVERSE_DIRS
 from src.classes.pathfinding import Pathfinder
 
@@ -30,11 +30,14 @@ MAP_COMMANDS = frozenset(
         "#roomnote",
         "#roomtype",
         "#roomalign",
+        "#roomscript",
+        "#zonescript",
         "#exitcost",
         "#link",
         "#unlink",
     }
 )
+
 
 class MapCommandHandler:
     def __init__(self, panel: AutoMapPanel):
@@ -66,6 +69,8 @@ class MapCommandHandler:
                 "roomnote": "",
                 "roomtype": "",
                 "roomalign": "neutral",
+                "roomscript": "",
+                "zonescript": "",
                 "roomexits": [],
                 "roomcoords": [],
             }
@@ -85,6 +90,8 @@ class MapCommandHandler:
             "roomnote": str(room["RoomNote"] or ""),
             "roomtype": str(room["RoomType"] or ""),
             "roomalign": str(room["RoomAlign"] or "neutral"),
+            "roomscript": str(room["ScriptClass"] or ""),
+            "zonescript": str(room["ZoneScriptClass"] or ""),
             "roomexits": exit_dirs,
             "roomcoords": [int(room["X"]), int(room["Y"]), int(room["Z"])],
         }
@@ -195,7 +202,6 @@ class MapCommandHandler:
                 )
                 if tid is None:
                     return True, f"[Map] {err}"
-                # Ensure it matched an explicit RoomID tag rather than a fuzzy room name
                 room_check = db.get_room(tid)
                 if (
                     room_check is None
@@ -217,10 +223,12 @@ class MapCommandHandler:
             if target_id == cur_id:
                 next_id = neighbors[0] if neighbors else db.get_origin_room_id()
                 self.panel.active_room_id = next_id
+                self.panel.active_zone_id = None
                 if next_id is not None:
                     nr = db.get_room(next_id)
                     if nr is not None:
                         self.panel.active_zone_id = int(nr["ZoneID"])
+                self.panel.sync_location_scripts()
             self.panel.render_map()
             return True, f"[Map] Deleted room #{target_id}."
 
@@ -237,7 +245,7 @@ class MapCommandHandler:
             return True, f"[Map] Room #{cur_id} RoomID set to '{new_tag}'."
 
         if cmd == "#unroomid":
-            db.set_room_id(cur_id,"")
+            db.set_room_id(cur_id, "")
             self.panel.render_map(center_on_active=False)
             self.panel._load_room_editor(cur_id)
             return True, f"[Map] Room #{cur_id} RoomID has been cleared."
@@ -293,6 +301,7 @@ class MapCommandHandler:
                 return True, f"[Map] Room #{cur_id} Zone: '{val}'"
             zid = db.set_room_zone_name(cur_id, tokens[0])
             self.panel.active_zone_id = zid
+            self.panel.sync_location_scripts()
             self.panel.render_map(center_on_active=False)
             self.panel._load_room_editor(cur_id)
             return True, f"[Map] Room #{cur_id} moved to zone '{tokens[0]}'."
@@ -362,6 +371,50 @@ class MapCommandHandler:
             db.set_room_align(cur_id, tokens[0])
             self.panel._load_room_editor(cur_id)
             return True, f"[Map] Room #{cur_id} align set to '{tokens[0]}'."
+
+        if cmd == "#roomscript":
+            if not tokens:
+                room = db.get_room(cur_id)
+                val = str(room["ScriptClass"] or "") if room is not None else ""
+                return True, f"[Map] Room #{cur_id} script class: '{val}'"
+            raw_cls = tokens[0].strip()
+            if raw_cls.lower() in ("none", "clear", "-"):
+                raw_cls = ""
+            if raw_cls:
+                ok, norm_or_err = validate_class_path(raw_cls)
+                if not ok:
+                    return True, norm_or_err
+                raw_cls = norm_or_err
+                if self.panel.class_manager is not None:
+                    self.panel.class_manager.ensure_exists(raw_cls)
+            db.set_room_script_class(cur_id, raw_cls)
+            self.panel.sync_location_scripts()
+            self.panel._load_room_editor(cur_id)
+            return True, f"[Map] Room #{cur_id} script class set to '{raw_cls}'."
+
+        if cmd == "#zonescript":
+            room = db.get_room(cur_id)
+            if room is None:
+                return True, "[Map] Current room not found."
+            zid = int(room["ZoneID"])
+            zname = str(room["ZoneName"] or "")
+            if not tokens:
+                val = str(room["ZoneScriptClass"] or "")
+                return True, f"[Map] Zone '{zname}' (#{zid}) script class: '{val}'"
+            raw_cls = tokens[0].strip()
+            if raw_cls.lower() in ("none", "clear", "-"):
+                raw_cls = ""
+            if raw_cls:
+                ok, norm_or_err = validate_class_path(raw_cls)
+                if not ok:
+                    return True, norm_or_err
+                raw_cls = norm_or_err
+                if self.panel.class_manager is not None:
+                    self.panel.class_manager.ensure_exists(raw_cls)
+            db.set_zone_script_class(zid, raw_cls)
+            self.panel.sync_location_scripts()
+            return True, f"[Map] Zone '{zname}' (#{zid}) script class set to '{raw_cls}'."
+
 
         if cmd == "#exitcost":
             if len(tokens) < 2:
@@ -454,3 +507,5 @@ class MapCommandHandler:
             return True, f"[Map] Linked '{dir_key}' -> #{target_id}{rev_note}."
 
         return False, ""
+
+
