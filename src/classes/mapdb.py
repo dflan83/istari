@@ -726,6 +726,24 @@ class MapDB:
         self._commit()
     # --- Room Lookups & Queries ---
 
+    def find_unique_room_by_name(self, name: str) -> int | None:
+        """Return ObjID iff exact room name (or alt RoomNameTbl) matches one room globally."""
+        clean = name.strip()
+        if not clean:
+            return None
+        rows = self.conn.execute(
+            """
+            SELECT DISTINCT o.ObjID
+            FROM ObjectTbl o
+            LEFT JOIN RoomNameTbl rn ON rn.ObjID = o.ObjID
+            WHERE LOWER(o.RoomName) = LOWER(?) OR LOWER(rn.RoomName) = LOWER(?)
+            LIMIT 2
+            """,
+            (clean, clean),
+        ).fetchall()
+        return int(rows[0]["ObjID"]) if len(rows) == 1 else None
+
+
     def find_room_at(
         self, x: int, y: int, z: int, name: str
     ) -> int | None:

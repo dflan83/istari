@@ -14,6 +14,7 @@ MAP_COMMANDS = frozenset(
         "#nodir",
         "#nomap",
         "#move",
+        "#find",
         "#teleport",
         "#delroom",
         "#roomid",
@@ -158,6 +159,15 @@ class MapCommandHandler:
             room = db.get_room(target_id)
             name = str(room["RoomName"]) if room is not None else ""
             return True, f"[Map] Location set to #{target_id} ({name})."
+
+        if cmd == "#find":
+            self.panel.trigger_find()
+            return True, ""
+
+        cur_id = self.panel.active_room_id
+        if cur_id is None:
+            return True, "[Map] No active current room."
+
 
         cur_id = self.panel.active_room_id
         if cur_id is None:

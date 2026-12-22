@@ -65,6 +65,12 @@ class AutoMapPanel(QWidget):
         self._fastwalk_timer.setSingleShot(True)
         self._fastwalk_timer.setInterval(400)
 
+        self._pending_find: bool = False
+        self._find_timer = QTimer(self)
+        self._find_timer.setSingleShot(True)
+        self._find_timer.setInterval(2000)
+        self._find_timer.timeout.connect(self._on_find_timeout)
+
         self._render_pending: bool = False
         self._render_center: bool = True
         self._render_force: bool = False
@@ -461,6 +467,30 @@ class AutoMapPanel(QWidget):
         if cmd:
             self.send_command(cmd)
 
+    def cancel_pending_find(self) -> None:
+        if self._pending_find:
+            self._pending_find = False
+            self._find_timer.stop()
+
+    def trigger_find(self) -> None:
+        if self.map_db is None:
+            self.on_echo("[Map] Unable to sync to map (no active map).")
+            return
+        cmd = self.find_command.strip()
+        if not cmd:
+            self.on_echo("[Map] Unable to sync to map (no find command configured).")
+            return
+        self._pending_find = True
+        self._find_timer.start()
+        self.send_command(cmd)
+
+    def _on_find_timeout(self) -> None:
+        if not self._pending_find:
+            return
+        self._pending_find = False
+        self.on_echo("[Map] Unable to sync to map")
+
+
     def new_map(self) -> None:
         zone_name, ok = QInputDialog.getText(self, "New Map", "Zone name:")
         zone_name = zone_name.strip()
@@ -484,7 +514,7 @@ class AutoMapPanel(QWidget):
         if self.map_db is not None:
             self.map_db.close()
         self.map_db = MapDB(db_path)
-
+        self.cancel_pending_find()
         self.mover.reset(clear_highlight=True)
         self.active_room_id = None
         self.active_zone_id = None
@@ -510,6 +540,7 @@ class AutoMapPanel(QWidget):
             self.map_db.close()
         self._pending_zone = None
         self._allow_initial_exits = False
+        self.cancel_pending_find()
         self.mover.reset(clear_highlight=True)
         self.active_zone_id = None
         self._rendered_zone_id = None
@@ -566,6 +597,20 @@ class AutoMapPanel(QWidget):
         short_desc = short_desc.strip()
         if not short_desc:
             return None
+
+        if self._pending_find:
+            self.cancel_pending_find()
+            target_id = self.map_db.find_unique_room_by_name(short_desc)
+            if target_id is not None:
+                self.set_location(target_id)
+                room = self.map_db.get_room(target_id)
+                zone_name = str(room["ZoneName"]) if room is not None else ""
+                self.on_echo(
+                    f"[Map] Synced to #{target_id} ({short_desc} - {zone_name})."
+                )
+                return target_id
+            self.on_echo("[Map] Unable to sync to map")
+            return self.active_room_id
 
         if self._pending_zone is not None:
             zone_name = self._pending_zone

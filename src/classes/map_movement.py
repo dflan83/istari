@@ -114,6 +114,8 @@ class MoveController:
         if direction is None:
             return
 
+        self.panel.cancel_pending_find()
+
         db = self.panel.map_db
         from_id = self.panel.active_room_id
         if db is None or from_id is None:
@@ -454,6 +456,7 @@ class MoveController:
         if not result.ok or result.directions is None:
             return False, result.message
 
+        self.panel.cancel_pending_find()
         self.reset(clear_highlight=False)
 
         if not result.directions:

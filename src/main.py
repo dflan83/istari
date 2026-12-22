@@ -669,6 +669,8 @@ class MudClient(QMainWindow):
         return True, f"[Connection] Disconnected from {self.host}:{self.port}."
 
     def disconnect_session(self):
+        if hasattr(self, "autoMapPanel"):
+            self.autoMapPanel.cancel_pending_find()
         thread = self.mud_thread
         self.mud_thread = None
         if thread is not None:
