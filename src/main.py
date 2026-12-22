@@ -40,6 +40,7 @@ from src.classes.ansi import AnsiParser
 from src.classes.app_icon import configure_app_icon
 from src.classes.automap import AutoMapPanel
 from src.classes.classes import ClassManager, parse_args
+from src.classes.cleanup import Cleanup
 from src.classes.cmdparser import CmdParser
 from src.classes.history import HistoryLineEdit
 from src.classes.telnet import MudThread
@@ -290,6 +291,25 @@ class MudClient(QMainWindow):
         self._local_echo = True
         self.initUI()
 
+    def _run_cleanup(self) -> None:
+        if not hasattr(self, "classes") or self.classes is None:
+            return
+        profile_dir = (
+            self.classes.state_file.parent
+            if self.classes.state_file is not None
+            else None
+        )
+        map_db = (
+            self.autoMapPanel.map_db
+            if hasattr(self, "autoMapPanel")
+            else None
+        )
+        Cleanup(profile_dir=profile_dir).run_all(
+            classes=self.classes,
+            map_db=map_db,
+        )
+
+
     def _on_scheduler_tick(self):
         if not hasattr(self, "timers") or self.timers is None:
             return
@@ -497,7 +517,7 @@ class MudClient(QMainWindow):
         leftLayout.addWidget(self.textEdit)
         leftLayout.addLayout(inputRow)
 
-        self.autoMapPanel = AutoMapPanel(self)
+        self.autoMapPanel = AutoMapPanel(self, class_manager=self.classes)
         self.paths.resolve_direction = self.autoMapPanel.mover.resolve_direction
         self.paths.on_recording_changed = self.autoMapPanel.set_path_recording_active
         self.autoMapPanel.send_command = self.commandEntered.emit
@@ -560,6 +580,8 @@ class MudClient(QMainWindow):
                     "roomnote": "",
                     "roomtype": "",
                     "roomalign": "neutral",
+                    "roomscript": "",
+                    "zonescript": "",
                     "roomexits": [],
                     "roomcoords": [],
                 }
@@ -609,6 +631,15 @@ class MudClient(QMainWindow):
             on_unclass=self.timers.unclass_group,
             on_delclass=self.timers.delete_group,
         )
+        self.classes.register_item_hooks(
+            on_unclass=lambda _path: 0,
+            on_delclass=lambda path: (
+                self.autoMapPanel.map_db.clear_script_class_prefix(path)
+                if hasattr(self, "autoMapPanel") and self.autoMapPanel.map_db is not None
+                else 0
+            ),
+        )
+                
         if hasattr(self, "paths"):
             self.paths.variables = self.variables
         
@@ -619,6 +650,15 @@ class MudClient(QMainWindow):
             self.cmd_parser.variables = self.variables
             self.cmd_parser.timers = self.timers
 
+        if hasattr(self, "autoMapPanel"):
+            self.autoMapPanel._active_zone_script = ""
+            self.autoMapPanel._active_room_script = ""
+            self.autoMapPanel.class_manager = self.classes
+            self.autoMapPanel.sync_location_scripts()
+            
+        if self.classes.state_file is not None:
+            Cleanup(profile_dir=self.classes.state_file.parent).prune_empty_folders()
+            
     def is_connected(self) -> bool:
         return self.mud_thread is not None and self.mud_thread.isRunning()
 
@@ -921,6 +961,12 @@ class MudClient(QMainWindow):
         cursor.insertText(f"{text}\n", fmt)
         self.textEdit.setTextCursor(cursor)
         self.textEdit.ensureCursorVisible()
+
+    def closeEvent(self, event):
+        self._run_cleanup()
+        if hasattr(self, "autoMapPanel") and self.autoMapPanel.map_db is not None:
+            self.autoMapPanel.map_db.close()
+        super().closeEvent(event)
 
 
 if __name__ == "__main__":

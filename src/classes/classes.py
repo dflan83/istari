@@ -15,7 +15,6 @@ RESERVED_CLASS_NAMES: frozenset[str] = frozenset({
     "untrigger",
     "untrig",
     "tr",
-    "temp",
     "var",
     "vars",
     "variable",
@@ -31,9 +30,13 @@ RESERVED_CLASS_NAMES: frozenset[str] = frozenset({
     "math",
     "walk",
     "safewalk",
+    "slowwalk",
     "con",
     "dis",
+    "roomscript",
+    "zonescript",
 })
+
 
 def validate_class_path(group: str) -> tuple[bool, str]:
     norm = normalize_class_path(group)
@@ -119,7 +122,7 @@ class ClassManager:
         self._on_unclass.append(on_unclass)
         self._on_delclass.append(on_delclass)
 
-    def ensure_exists(self, group: str) -> str:
+    def ensure_exists(self, group: str, *, persist: bool = True) -> str:
         """Register `group` and its parent folders if not already known."""
         norm = normalize_class_path(group)
         changed = False
@@ -127,7 +130,7 @@ class ClassManager:
             if anc not in self._classes:
                 self._classes[anc] = ClassEntry(path=anc, enabled=True)
                 changed = True
-        if changed:
+        if changed and persist:
             self.save()
         return norm
 
@@ -146,6 +149,7 @@ class ClassManager:
         *,
         create: bool = False,
         startup: str | None = None,
+        persist: bool = True,
     ) -> tuple[bool, str]:
         ok, norm_or_err = validate_class_path(group)
         if not ok:
@@ -154,13 +158,14 @@ class ClassManager:
         if norm not in self._classes:
             if not create:
                 return False, f"[Class] '{norm}' does not exist."
-            self.ensure_exists(norm)
+            self.ensure_exists(norm, persist=persist)
 
         entry = self._classes[norm]
         entry.enabled = enabled
         if startup in ("enable", "disable", "remove"):
             entry.startup = startup
-        self.save()
+        if persist:
+            self.save()
 
         verb = "Enabled" if enabled else "Disabled"
         suffix = f" (startup: {entry.startup})" if entry.startup else ""
@@ -212,6 +217,7 @@ class ClassManager:
             extra = f" {{{entry.startup}}}" if entry.startup else ""
             lines.append(f"#class {{{entry.path}}} {state_bit}{extra}")
         self.state_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
     def handle_command(self, line: str, *, interactive: bool = True) -> tuple[bool, str]:
         stripped = line.strip()
         lower = stripped.lower()
@@ -288,4 +294,3 @@ class ClassManager:
             return True, (f"[Class] {label}: {target} ({affected} item(s) affected)" if interactive else "")
 
         return False, ""
-

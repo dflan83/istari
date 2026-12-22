@@ -616,11 +616,42 @@ HELP_ENTRIES: tuple[HelpEntry, ...] = (
         details="Sets RoomAlign metadata on the active room.",
         related=("roomtype", "roomnote"),
     ),
+    HelpEntry(
+        name="roomscript",
+        category="Automapper",
+        syntax="#roomscript [class_path | clear]",
+        summary="View, bind, or clear the script class auto-enabled while in this room.",
+        details=(
+            "Binds a script class path (e.g., 'rooms/bank' or 'zones/riv/shop') to the\n"
+            "current room. Istari automatically enables the class when entering the room\n"
+            "and disables it when leaving.\n"
+            "  #roomscript                   Show bound class on current room.\n"
+            "  #roomscript {rooms/shop}      Bind and enable 'rooms/shop' here.\n"
+            "  #roomscript {clear}           Remove script class binding from this room."
+        ),
+        related=("zonescript", "class", "%sysvars"),
+    ),
+    HelpEntry(
+        name="zonescript",
+        category="Automapper",
+        syntax="#zonescript [class_path | clear]",
+        summary="View, bind, or clear the script class auto-enabled while in this zone.",
+        details=(
+            "Binds a script class path (e.g., 'zones/rivendell') to the current room's\n"
+            "zone. Istari automatically enables the class while inside the zone and\n"
+            "disables it when moving to another zone.\n"
+            "  #zonescript                   Show bound class on current zone.\n"
+            "  #zonescript {zones/riv}       Bind and enable 'zones/riv' for this zone.\n"
+            "  #zonescript {clear}           Remove script class binding from this zone."
+        ),
+        related=("roomscript", "class", "roomzone", "%sysvars"),
+    ),
+    
     # --- Read-Only System Variables & Map Functions ---
     HelpEntry(
         name="%sysvars",
         category="System Vars & Funcs",
-        syntax="%roomnum | %roomid | %roomname | %roomzone | %roomexits | %roomcoords | %roomcost | %roomnote | %roomtype | %roomalign | %pathpos | %pathsize | %walking | %host | %port | %profile",
+        syntax="%roomnum | %roomid | %roomname | %roomzone | %roomscript | %zonescript | %roomexits | %roomcoords | %roomcost | %roomnote | %roomtype | %roomalign | %pathpos | %pathsize | %walking | %host | %port | %profile",
         summary="Built-in read-only system, path, and current-room variables.",
         details=(
             "Expand automatically in commands and #if/#math expressions:\n"
@@ -628,6 +659,8 @@ HELP_ENTRIES: tuple[HelpEntry, ...] = (
             "  %roomid      Custom string tag of current room.\n"
             "  %roomname    Current room name.\n"
             "  %roomzone    Current zone name.\n"
+            "  %roomscript  Bound script class path on current room.\n"
+            "  %zonescript  Bound script class path on current zone.\n"
             "  %roomexits   List of exit directions from current room.\n"
             "  %roomcoords  [X, Y, Z] coordinates of current room.\n"
             "  %roomcost    Traversal cost of current room (alias: %roomweight).\n"
@@ -637,7 +670,7 @@ HELP_ENTRIES: tuple[HelpEntry, ...] = (
             "  %walking     1 while #walk/#safewalk/#slowwalk is active, else 0.\n"
             "  %host / %port / %profile            Active connection info."
         ),
-        related=("%roomfind", "%pathlen", "path", "var"),
+        related=("%roomfind", "%pathlen", "path", "var", "roomscript", "zonescript"),
     ),
     HelpEntry(
         name="%roomfind",

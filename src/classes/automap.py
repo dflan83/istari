@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from src.classes.classes import ClassManager
 from src.classes.map_canvas import MapCanvas
 from src.classes.map_colors import lookup_terrain_color
 from src.classes.map_commands import MapCommandHandler
@@ -28,6 +29,7 @@ from src.classes.map_widgets import MapOptionsDialog, ModeToggle, RoomEditPane
 from src.classes.mapdb import MapDB
 from src.classes.pathfinding import Pathfinder
 
+
 class AutoMapPanel(QWidget):
     def __init__(
         self,
@@ -35,11 +37,13 @@ class AutoMapPanel(QWidget):
         send_command: Callable[[str], None] | None = None,
         map_db: MapDB | None = None,
         on_echo: Callable[[str], None] | None = None,
+        class_manager: ClassManager | None = None,
     ):
         super().__init__(parent)
         self.send_command: Callable[[str], None] = send_command or (lambda _cmd: None)
         self.on_echo: Callable[[str], None] = on_echo or (lambda _msg: None)
         self.map_db: MapDB | None = map_db
+        self.class_manager: ClassManager | None = class_manager
         self.default_dir: Path | None = None
         self.default_map_name: str = "map"
         self.find_command: str = "glance"
@@ -50,6 +54,12 @@ class AutoMapPanel(QWidget):
         self._recording_trail: set[int] = set()
         self.active_room_id: int | None = None
         self.active_zone_id: int | None = None
+
+        self._active_zone_script: str = ""
+        self._active_room_script: str = ""
+        self._script_cache_rev: tuple[int, int] | None = None
+        self._zone_scripts: dict[int, str] = {}
+        self._room_scripts: dict[int, str] = {}
 
         self._fastwalk_timer = QTimer(self)
         self._fastwalk_timer.setSingleShot(True)
@@ -116,7 +126,6 @@ class AutoMapPanel(QWidget):
         tool_layout.addWidget(self.btn_select)
         tool_layout.addStretch(1)
 
-
         self.status_bar = QWidget(self)
         self.status_bar.setObjectName("mapStatusBar")
         status_layout = QHBoxLayout(self.status_bar)
@@ -179,7 +188,6 @@ class AutoMapPanel(QWidget):
         self.btn_select.toggled.connect(self._on_select_toggled)
         layout.addWidget(self.canvas, 1)
 
-
         self.btn_room_edit.toggled.connect(self._on_room_edit_toggled)
         self.canvas.on_room_clicked = self._load_room_editor
         self.canvas.on_set_location = self.set_location
@@ -190,6 +198,73 @@ class AutoMapPanel(QWidget):
         self.room_editor.on_delete_exit = self._delete_room_exit
         self.room_editor.on_cancel = lambda: self.btn_room_edit.setChecked(False)
         layout.addWidget(self.room_editor, 1)
+
+
+    def _refresh_script_cache(self) -> None:
+        if self.map_db is None:
+            self._zone_scripts.clear()
+            self._room_scripts.clear()
+            self._script_cache_rev = None
+            return
+        rev = self.map_db.revision
+        if rev != self._script_cache_rev:
+            self._zone_scripts, self._room_scripts = self.map_db.get_script_bindings()
+            self._script_cache_rev = rev
+
+    def _clear_location_scripts(self) -> None:
+        if self.class_manager is not None:
+            if self._active_room_script:
+                self.class_manager.set_enabled(
+                    self._active_room_script, False, create=False, persist=False
+                )
+            if self._active_zone_script:
+                self.class_manager.set_enabled(
+                    self._active_zone_script, False, create=False, persist=False
+                )
+        self._active_room_script = ""
+        self._active_zone_script = ""
+        self._script_cache_rev = None
+
+    def sync_location_scripts(self) -> None:
+        """Toggle zone and room ScriptClass entries cleanly on room/zone transitions."""
+        if self.class_manager is None or self.map_db is None:
+            return
+        self._refresh_script_cache()
+
+        new_zone_cls = (
+            self._zone_scripts.get(self.active_zone_id, "")
+            if self.active_zone_id is not None
+            else ""
+        )
+        new_room_cls = (
+            self._room_scripts.get(self.active_room_id, "")
+            if self.active_room_id is not None
+            else ""
+        )
+
+        # 1. Zone transition
+        if new_zone_cls != self._active_zone_script:
+            if self._active_zone_script and self._active_zone_script != new_room_cls:
+                self.class_manager.set_enabled(
+                    self._active_zone_script, False, create=False, persist=False
+                )
+            if new_zone_cls:
+                self.class_manager.set_enabled(
+                    new_zone_cls, True, create=True, persist=False
+                )
+            self._active_zone_script = new_zone_cls
+
+        # 2. Room transition
+        if new_room_cls != self._active_room_script:
+            if self._active_room_script and self._active_room_script != new_zone_cls:
+                self.class_manager.set_enabled(
+                    self._active_room_script, False, create=False, persist=False
+                )
+            if new_room_cls:
+                self.class_manager.set_enabled(
+                    new_room_cls, True, create=True, persist=False
+                )
+            self._active_room_script = new_room_cls
 
     def auto_fill_room_color(self, obj_id: int, room_name: str) -> None:
         if (
@@ -256,6 +331,7 @@ class AutoMapPanel(QWidget):
         self.mover.reset(clear_highlight=True)
         self.active_room_id = obj_id
         self.active_zone_id = int(room["ZoneID"])
+        self.sync_location_scripts()
         self.render_map(center_on_active=True, force_rebuild=True)
         if self.btn_room_edit.isChecked():
             self._load_room_editor(obj_id)
@@ -310,6 +386,7 @@ class AutoMapPanel(QWidget):
         )
         if obj_id == self.active_room_id:
             self.active_zone_id = zone_id
+            self.sync_location_scripts()
         self.render_map(center_on_active=False, force_rebuild=True)
         self._load_room_editor(obj_id)
 
@@ -362,6 +439,7 @@ class AutoMapPanel(QWidget):
         self.map_db.move_rooms_by_delta(obj_ids, dx, dy)
         self.render_map(center_on_active=False, force_rebuild=True)
 
+
     def _default_dialog_target(self) -> str:
         filename = f"{self.default_map_name}{MAP_EXTENSION}"
         if self.default_dir is not None:
@@ -382,6 +460,7 @@ class AutoMapPanel(QWidget):
         cmd = self.find_command.strip()
         if cmd:
             self.send_command(cmd)
+
     def new_map(self) -> None:
         zone_name, ok = QInputDialog.getText(self, "New Map", "Zone name:")
         zone_name = zone_name.strip()
@@ -401,11 +480,13 @@ class AutoMapPanel(QWidget):
         if not db_path.suffix:
             db_path = db_path.with_suffix(MAP_EXTENSION)
 
+        self._clear_location_scripts()
         if self.map_db is not None:
             self.map_db.close()
         self.map_db = MapDB(db_path)
 
         self.mover.reset(clear_highlight=True)
+        self.active_room_id = None
         self.active_zone_id = None
         self._rendered_zone_id = None
         self._rendered_z = None
@@ -424,6 +505,7 @@ class AutoMapPanel(QWidget):
         if not selected:
             return
 
+        self._clear_location_scripts()
         if self.map_db is not None:
             self.map_db.close()
         self._pending_zone = None
@@ -434,6 +516,11 @@ class AutoMapPanel(QWidget):
         self._rendered_z = None
         self.map_db = MapDB(Path(selected))
         self.active_room_id = self.map_db.get_origin_room_id()
+        if self.active_room_id is not None:
+            origin_room = self.map_db.get_room(self.active_room_id)
+            if origin_room is not None:
+                self.active_zone_id = int(origin_room["ZoneID"])
+        self.sync_location_scripts()
         self.render_map(force_rebuild=True)
         QTimer.singleShot(50, self._prewarm_pathfinder)
 
@@ -492,6 +579,7 @@ class AutoMapPanel(QWidget):
             self.active_zone_id = (
                 int(seeded["ZoneID"]) if seeded is not None else None
             )
+            self.sync_location_scripts()
             if exits:
                 self.record_exits(exits, force=True)
             else:
@@ -538,7 +626,6 @@ class AutoMapPanel(QWidget):
                 exit_type="walk",
             )
         self.schedule_render(force_rebuild=True)
-
 
     def render_map(
         self, center_on_active: bool = True, force_rebuild: bool = True
@@ -627,3 +714,4 @@ class AutoMapPanel(QWidget):
 
     def handle_command(self, line: str) -> tuple[bool, str]:
         return self.commands.handle_command(line)
+
