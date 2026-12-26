@@ -246,6 +246,7 @@ HELP_ENTRIES: tuple[HelpEntry, ...] = (
         related=("unclass", "class"),
     ),
     # --- Variables & Control Flow ---
+    # --- Variables & Control Flow ---
     HelpEntry(
         name="var",
         category="Variables & Logic",
@@ -279,13 +280,16 @@ HELP_ENTRIES: tuple[HelpEntry, ...] = (
     HelpEntry(
         name="math",
         category="Variables & Logic",
-        syntax="#math {name} {expression}",
-        summary="Evaluate an arithmetic expression and store the result in @name.",
+        syntax="#math {name | name[key]} {expression}",
+        summary="Evaluate an expression and store the result in @name (or a list/dict element).",
         details=(
             "Supports +, -, *, /, //, %, **, parentheses, @vars, and % functions.\n"
-            "Example: #math {dist} {%pathlen(riv) + 2}"
+            "Also supports updating dict keys or list indices directly.\n"
+            "Examples:\n"
+            "  #math {dist} {%pathlen(riv) + 2}\n"
+            "  #math {kills[\"orc\"]} {@kills[\"orc\"] + 1}"
         ),
-        related=("var", "add", "if"),
+        related=("var", "add", "if", "switch"),
     ),
     HelpEntry(
         name="additem",
@@ -313,7 +317,30 @@ HELP_ENTRIES: tuple[HelpEntry, ...] = (
             "operators (and, or, not, in).\n"
             "Example: #if {%roomzone == \"Rivendell\"} {#echo {Safe!}} {look}"
         ),
-        related=("while", "loop", "forall", "math"),
+        related=("switch", "while", "loop", "forall", "math"),
+    ),
+    HelpEntry(
+        name="switch",
+        category="Variables & Logic",
+        syntax="#switch {expression} {#case {val} {commands}; ... [#default {commands}]}",
+        summary="Branch execution by matching an expression against #case values.",
+        details=(
+            "Evaluates {expression} once and runs the first matching #case block\n"
+            "(or #default if none match). Constant literals (numbers, true/false,\n"
+            "none, quoted strings, and bare words) use cached O(1) lookup, while\n"
+            "cases with @vars, %sysvars, or %funcs evaluate dynamically.\n"
+            "Comparisons are type-safe so booleans (true/false) never collide with\n"
+            "integers (1/0).\n"
+            "Examples:\n"
+            "  #switch {@profession} {\n"
+            "    #case {archer} {wield bow};\n"
+            "    #case {rogue} {wield dagger};\n"
+            "    #default {wield sword}\n"
+            "  }\n"
+            "  #switch {@is_poisoned} {#case {true} {drink antidote}; #default {#echo Ready}}"
+        ),
+        aliases=("case", "default"),
+        related=("if", "while", "loop", "forall", "math"),
     ),
     HelpEntry(
         name="loop",
@@ -344,8 +371,9 @@ HELP_ENTRIES: tuple[HelpEntry, ...] = (
         syntax="#while {condition} {commands}",
         summary="Repeat commands while {condition} evaluates to true (max 1000 iterations).",
         details="Re-evaluates {condition} before each iteration.",
-        related=("if", "loop", "forall"),
+        related=("if", "switch", "loop", "forall"),
     ),
+
     # --- Navigation & Automapper ---
     HelpEntry(
         name="walk",
