@@ -1,8 +1,9 @@
+import functools
 import re
 from typing import Any
 from src.classes.alias import AliasManager, _split_top_level as split_commands
 from src.classes.classes import ClassManager, parse_args
-from src.classes.expr import ExprError, ExprEvaluator
+from src.classes.expr import ExprError, ExprEvaluator, make_value_key, values_equal
 from src.classes.paths import PathManager
 from src.classes.timers import TimerManager
 from src.classes.trigger import TriggerManager
@@ -18,6 +19,7 @@ _DEFER_EXPANSION_PREFIXES = (
     "#temp ",
     "#math ",
     "#if ",
+    "#switch ",
     "#loop ",
     "#forall ",
     "#while ",
@@ -28,7 +30,58 @@ MAX_LOOP_ITERS = 1000
 _LOOP_VAR_RE = re.compile(r"%i\b", re.IGNORECASE)
 _ROOMFIND_RE = re.compile(r"%roomfind\(\s*([^)]*?)\s*\)", re.IGNORECASE)
 _PATHLEN_RE = re.compile(r"%pathlen\(\s*([^)]*?)\s*\)", re.IGNORECASE)
+_SUBSCRIPT_TARGET_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\[([^\]]+)\]$")
 
+
+@functools.lru_cache(maxsize=256)
+def _compile_switch_body(
+    body: str,
+) -> tuple[dict[tuple[type, Any], list[str]], list[tuple[str, list[str]]], list[str], str | None]:
+    """Parse and cache a #switch body into (literal_map, expr_cases, default_cmds, error)."""
+    literal_map: dict[tuple[type, Any], list[str]] = {}
+    expr_cases: list[tuple[str, list[str]]] = []
+    default_cmds: list[str] = []
+
+    for seg in split_commands(body):
+        item = seg.strip()
+        if not item:
+            continue
+        low = item.lower()
+        if low == "#case" or low.startswith("#case "):
+            tokens = parse_args(item[5:].strip())
+            if len(tokens) < 2:
+                return {}, [], [], "[CmdParser] Usage: #case {value} {commands}"
+            raw_label = tokens[0].strip()
+            cmds = split_commands(tokens[1])
+            # Try evaluating as a pure constant literal (no @vars/%sysvars/%funcs)
+            if not any(ch in raw_label for ch in ("@", "%")):
+                try:
+                    lit_val = ExprEvaluator(lambda _k: None).eval_value(raw_label)
+                    if isinstance(lit_val, (str, int, float, bool)) or lit_val is None:
+                        literal_map[make_value_key(lit_val)] = cmds
+                        continue
+                except ExprError:
+                    # Bare unquoted word like {archer} -> treat as string literal
+                    if raw_label and not any(
+                        op in raw_label for op in ("==", "!=", "<", ">", "+", "-", "*", "/")
+                    ):
+                        literal_map[make_value_key(raw_label)] = cmds
+                        continue
+            expr_cases.append((raw_label, cmds))
+        elif low == "#default" or low.startswith("#default "):
+            tokens = parse_args(item[8:].strip())
+            if len(tokens) < 1:
+                return {}, [], [], "[CmdParser] Usage: #default {commands}"
+            default_cmds = split_commands(tokens[0])
+        else:
+            return (
+                {},
+                [],
+                [],
+                f"[CmdParser] Unexpected statement inside #switch: {item}",
+            )
+
+    return literal_map, expr_cases, default_cmds, None
 
 class CmdParser:
     def __init__(
@@ -198,6 +251,9 @@ class CmdParser:
         if lower == "#if" or lower.startswith("#if "):
             return self._handle_if(stripped[3:].strip(), depth, locals_map)
 
+        if lower == "#switch" or lower.startswith("#switch "):
+            return self._handle_switch(stripped[7:].strip(), depth, locals_map)
+
         if lower == "#loop" or lower.startswith("#loop "):
             return self._handle_loop(stripped[5:].strip(), depth, locals_map)
 
@@ -330,7 +386,7 @@ class CmdParser:
         tokens = parse_args(rest)
         if len(tokens) < 2:
             return "[Variables] Usage: #math {name} {expression}", []
-        name = tokens[0].lstrip("@").strip()
+        raw_target = tokens[0].lstrip("@").strip()
         try:
             expr_str = self._expand_map_funcs(tokens[1])
             result = self.expr.eval_value(expr_str, locals_map=locals_map)
@@ -338,13 +394,47 @@ class CmdParser:
             return f"[Variables] Math error: {exc}", []
         if isinstance(result, float) and result.is_integer():
             result = int(result)
-        existing = self.variables.resolve(name)
-        group = existing.group if existing is not None else "always"
-        var = self.variables.set_var(name, result, group=group)
+
+        sub_match = _SUBSCRIPT_TARGET_RE.match(raw_target)
+        if sub_match:
+            base_name = sub_match.group(1)
+            raw_idx = sub_match.group(2).strip()
+            existing = self.variables.resolve(base_name)
+            group = existing.group if existing is not None else "always"
+            container = existing.value if existing is not None else {}
+
+            try:
+                idx_val = self.expr.eval_value(
+                    self._expand_map_funcs(raw_idx), locals_map=locals_map
+                )
+            except ExprError:
+                idx_val = raw_idx.strip("\"'")
+
+            if isinstance(container, dict):
+                updated = dict(container)
+                updated[idx_val] = result
+                var = self.variables.set_var(base_name, updated, group=group)
+            elif isinstance(container, list):
+                if not isinstance(idx_val, int) or isinstance(idx_val, bool):
+                    return f"[Variables] List index must be an integer: {raw_idx}", []
+                updated_list = list(container)
+                try:
+                    updated_list[idx_val] = result
+                except IndexError:
+                    return f"[Variables] List index out of range: {idx_val}", []
+                var = self.variables.set_var(base_name, updated_list, group=group)
+            else:
+                return f"[Variables] @{base_name} is not a dict or list.", []
+        else:
+            existing = self.variables.resolve(raw_target)
+            group = existing.group if existing is not None else "always"
+            var = self.variables.set_var(raw_target, result, group=group)
+
         if not interactive:
             return "", []
         group_tag = f"[{var.group}] " if var.group != "always" else ""
         return f"{group_tag}@{var.name} = {format_typed_value(var.value)}", []
+
 
     def _handle_if(
         self, rest: str, depth: int, locals_map: dict[str, Any] | None
@@ -366,6 +456,61 @@ class CmdParser:
             split_commands(chosen), depth + 1, locals_map
         )
         return "\n".join(feedback_list), server_cmds
+
+    def _handle_switch(
+        self, rest: str, depth: int, locals_map: dict[str, Any] | None
+    ) -> tuple[str, list[str]]:
+        tokens = parse_args(rest)
+        if len(tokens) < 2:
+            return "[CmdParser] Usage: #switch {expression} {#case {val} {cmds}; ...}", []
+
+        switch_expr = self._expand_map_funcs(tokens[0]).strip()
+        try:
+            target_val = self.expr.eval_value(switch_expr, locals_map=locals_map)
+        except ExprError:
+            # Allow bare word fallback if switch_expr has no operators/vars
+            if switch_expr and not any(ch in switch_expr for ch in ("@", "%", "(", ")")):
+                target_val = switch_expr
+            else:
+                try:
+                    self.expr.eval_value(switch_expr, locals_map=locals_map)
+                except ExprError as exc:
+                    return f"[CmdParser] #switch error: {exc}", []
+                target_val = switch_expr
+
+        literal_map, expr_cases, default_cmds, parse_err = _compile_switch_body(tokens[1])
+        if parse_err is not None:
+            return parse_err, []
+
+        # 1. O(1) dict lookup for literal #case labels (type-safe against bool/int collision)
+        chosen_cmds: list[str] | None = literal_map.get(make_value_key(target_val))
+
+        # 2. Fallback to dynamic expression #case labels if present
+        if chosen_cmds is None and expr_cases:
+            for raw_label, cmds in expr_cases:
+                try:
+                    case_val = self.expr.eval_value(
+                        self._expand_map_funcs(raw_label), locals_map=locals_map
+                    )
+                except ExprError as exc:
+                    return f"[CmdParser] #case error: {exc}", []
+                if values_equal(case_val, target_val):
+                    chosen_cmds = cmds
+                    break
+
+        # 3. Fallback to #default
+        if chosen_cmds is None:
+            chosen_cmds = default_cmds
+
+        if not chosen_cmds:
+            return "", []
+
+        feedback_list, server_cmds = self._run_block(
+            chosen_cmds, depth + 1, locals_map
+        )
+        return "\n".join(feedback_list), server_cmds
+
+
     def _handle_loop(
         self, rest: str, depth: int, locals_map: dict[str, Any] | None
     ) -> tuple[str, list[str]]:

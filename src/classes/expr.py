@@ -50,6 +50,19 @@ _ALLOWED_AST_NODES = (
 
 _ALLOWED_NAMES = frozenset({"_v", "_f", "True", "False", "None"})
 
+def make_value_key(val: Any) -> tuple[type, Any]:
+    """Return a hashable key that prevents bool/int collisions (True != 1, False != 0)."""
+    if isinstance(val, float) and val.is_integer():
+        return (int, int(val))
+    return (type(val), val)
+
+
+def values_equal(a: Any, b: Any) -> bool:
+    """Compare two values without treating bools as ints."""
+    if isinstance(a, bool) != isinstance(b, bool):
+        return False
+    return a == b
+
 def _fn_ismember(val: Any, seq: Any) -> bool:
     if isinstance(seq, (list, tuple, set, dict, str)):
         return val in seq
@@ -111,12 +124,26 @@ _TOKEN_RE = re.compile(
     |(?P<func>%[A-Za-z_][A-Za-z0-9_]*)(?=\s*\()
     |(?P<sysvar>%[A-Za-z0-9_]+)
     |(?P<var>@[A-Za-z_][A-Za-z0-9_]*)
+    |\b(?P<kw>true|false|none)\b
     """,
-    re.VERBOSE,
+    re.VERBOSE | re.IGNORECASE,
 )
 
+_TOKEN_RE = re.compile(
+    r"""
+    (?P<str>"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')
+    |(?P<func>%[A-Za-z_][A-Za-z0-9_]*)(?=\s*\()
+    |(?P<sysvar>%[A-Za-z0-9_]+)
+    |(?P<var>@[A-Za-z_][A-Za-z0-9_]*)
+
+    |\b(?P<kw>true|false|none)\b
+    """,
+    re.VERBOSE | re.IGNORECASE,
+)
+
+
 def _prepare_expr(expr: str) -> str:
-    """Rewrite @var, %sysvar, and %func(...) outside string literals into _v/_f calls."""
+    """Rewrite @var, %sysvar, %func(...), and boolean/none literals outside strings."""
 
     def _sub(match: re.Match[str]) -> str:
         if match.group("str") is not None:
@@ -130,9 +157,12 @@ def _prepare_expr(expr: str) -> str:
         if match.group("var") is not None:
             name = match.group("var")[1:]
             return f'_v("{name}")'
+        if match.group("kw") is not None:
+            return match.group("kw").capitalize()
         return match.group(0)
 
     return _TOKEN_RE.sub(_sub, expr)
+
 
 def _validate_ast(node: ast.AST) -> None:
     if not isinstance(node, _ALLOWED_AST_NODES):
