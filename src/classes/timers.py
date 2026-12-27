@@ -318,19 +318,35 @@ class TimerManager:
             if key not in self._timers and len(self._timers) >= MAX_TIMERS:
                 return True, f"[Timers] Max active timers reached ({MAX_TIMERS})."
 
-            body = tokens[1]
+            raw_a = tokens[1].strip()
+            raw_b = tokens[2].strip()
             try:
-                interval = float(tokens[2])
+                interval = float(raw_b)
+                body = tokens[1]
             except ValueError:
-                return True, "[Timers] Interval must be a number of seconds."
+                try:
+                    interval = float(raw_a)
+                    body = tokens[2]
+                except ValueError:
+                    return True, "[Timers] Interval must be a number of seconds."
+
             if interval < MIN_TIMER_INTERVAL:
                 return True, f"[Timers] Minimum timer interval is {MIN_TIMER_INTERVAL}s."
 
-            group = tokens[3] if len(tokens) >= 4 and tokens[3].strip() else "always"
+            group = "always"
+            oneshot = False
+            for extra in tokens[3:5]:
+                cleaned = extra.strip()
+                if not cleaned:
+                    continue
+                if _parse_oneshot(cleaned):
+                    oneshot = True
+                else:
+                    group = cleaned
+
             ok, err_or_group = validate_class_path(group)
             if not ok:
                 return True, err_or_group
-            oneshot = _parse_oneshot(tokens[4]) if len(tokens) >= 5 else False
             entry = self.add(key, body, interval, group=err_or_group, oneshot=oneshot)
             if not interactive:
                 return True, ""
@@ -348,3 +364,4 @@ class TimerManager:
             return True, f"[Timers] '{target}' is not defined."
 
         return False, ""
+

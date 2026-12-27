@@ -271,6 +271,9 @@ class MudClient(QMainWindow):
             parent=self,
         )
         self.commandEntered.connect(self.paths.record_outgoing_command)
+        script_dir = (
+            str(aliases_dir.parent) if aliases_dir is not None else None
+        )
         self.cmd_parser = CmdParser(
             self.aliases,
             classes=self.classes,
@@ -282,6 +285,7 @@ class MudClient(QMainWindow):
             disconnect_handler=self.handle_disconnect,
             clear_handler=self.clearOutput,
             exit_handler=self.close,
+            script_dir=script_dir
         )
         self._scheduler_timer = QTimer(self)
         self._scheduler_timer.setInterval(50)
@@ -588,19 +592,23 @@ class MudClient(QMainWindow):
             )
         return data
 
-
     def _load_script_managers(self, aliases_dir: Path | None):
+        profile_dir = aliases_dir.parent if aliases_dir is not None else None
+        if profile_dir is not None:
+            for folder in ("scripts", "aliases", "triggers", "variables", "timers"):
+                (profile_dir / folder).mkdir(parents=True, exist_ok=True)
+
         state_file = (
-            aliases_dir.parent / "classes.istar" if aliases_dir is not None else None
+            profile_dir / "classes.istar" if profile_dir is not None else None
         )
         triggers_dir = (
-            aliases_dir.parent / "triggers" if aliases_dir is not None else None
+            profile_dir / "triggers" if profile_dir is not None else None
         )
         variables_dir = (
-            aliases_dir.parent / "variables" if aliases_dir is not None else None
+            profile_dir / "variables" if profile_dir is not None else None
         )
         timers_dir = (
-            aliases_dir.parent / "timers" if aliases_dir is not None else None
+            profile_dir / "timers" if profile_dir is not None else None
         )
         self.classes = ClassManager(state_file=state_file)
         self.aliases = AliasManager(aliases_dir=aliases_dir, classes=self.classes)
@@ -639,23 +647,26 @@ class MudClient(QMainWindow):
                 else 0
             ),
         )
-                
+
         if hasattr(self, "paths"):
             self.paths.variables = self.variables
-        
+
         if hasattr(self, "cmd_parser"):
             self.cmd_parser.classes = self.classes
             self.cmd_parser.aliases = self.aliases
             self.cmd_parser.triggers = self.triggers
             self.cmd_parser.variables = self.variables
             self.cmd_parser.timers = self.timers
+            self.cmd_parser.script_dir = (
+                str(profile_dir) if profile_dir is not None else None
+            )
 
         if hasattr(self, "autoMapPanel"):
             self.autoMapPanel._active_zone_script = ""
             self.autoMapPanel._active_room_script = ""
             self.autoMapPanel.class_manager = self.classes
             self.autoMapPanel.sync_location_scripts()
-            
+
         if self.classes.state_file is not None:
             Cleanup(profile_dir=self.classes.state_file.parent).prune_empty_folders()
             

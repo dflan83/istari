@@ -1,5 +1,6 @@
 import functools
 import re
+import os
 from typing import Any
 from src.classes.alias import AliasManager, _split_top_level as split_commands
 from src.classes.classes import ClassManager, parse_args
@@ -103,6 +104,7 @@ class CmdParser:
         clear_handler=None,
         exit_handler=None,
         help_manager: HelpManager | None = None,
+        script_dir: str | None = None,
     ):
         self.aliases = aliases
         self.classes = classes
@@ -121,6 +123,7 @@ class CmdParser:
         self.clear_handler = clear_handler
         self.exit_handler = exit_handler
         self.help_manager = help_manager or HelpManager()
+        self.script_dir = script_dir
         self.expr = ExprEvaluator(self._lookup_var)
 
 
@@ -229,6 +232,9 @@ class CmdParser:
             rest = stripped[5:].strip()
             tokens = parse_args(rest)
             return (tokens[0] if len(tokens) == 1 else rest), []
+
+        if lower == "#read" or lower.startswith("#read "):
+            return self._handle_read(stripped[5:].strip(), depth, locals_map)
 
         if self.clear_handler is not None and (
             lower == "#clear" or lower.startswith("#clear ")
@@ -374,6 +380,110 @@ class CmdParser:
             expanded_segments, depth + 1, locals_map
         )
         return "\n".join(feedback_list), server_cmds
+
+    def _resolve_script_path(self, raw_path: str) -> str:
+        expanded = os.path.expanduser(raw_path.strip())
+        if os.path.isabs(expanded):
+            return expanded
+
+        search_roots: list[str] = []
+        base_dir: str | None = None
+        if self.script_dir:
+            base_dir = self.script_dir
+        elif self.classes is not None and getattr(self.classes, "state_file", None):
+            base_dir = str(self.classes.state_file.parent)
+
+        if base_dir:
+            search_roots.append(os.path.join(base_dir, "scripts"))
+            search_roots.append(base_dir)
+        search_roots.append(os.getcwd())
+
+        for root in search_roots:
+            candidate = os.path.join(root, expanded)
+            if os.path.isfile(candidate):
+                return candidate
+        return expanded
+
+
+    @staticmethod
+    def _extract_file_commands(content: str) -> list[str]:
+        commands: list[str] = []
+        current_lines: list[str] = []
+        brace_depth = 0
+
+        for raw_line in content.splitlines():
+            stripped = raw_line.strip()
+            if brace_depth == 0:
+                if (
+                    not stripped
+                    or stripped.startswith("//")
+                    or stripped.lower().startswith("#nop")
+                ):
+                    continue
+
+            escape = False
+            for ch in raw_line:
+                if escape:
+                    escape = False
+                    continue
+                if ch == "\\":
+                    escape = True
+                elif ch == "{":
+                    brace_depth += 1
+                elif ch == "}":
+                    brace_depth = max(0, brace_depth - 1)
+
+            current_lines.append(stripped)
+
+            if brace_depth == 0 and current_lines:
+                commands.append(" ".join(current_lines))
+                current_lines.clear()
+
+        if current_lines:
+            commands.append(" ".join(current_lines))
+
+        return commands
+
+    def _handle_read(
+        self,
+        rest: str,
+        depth: int,
+        locals_map: dict[str, Any] | None,
+    ) -> tuple[str, list[str]]:
+        if depth > 2:
+            return "[CmdParser] Nested #read depth limit reached.", []
+
+        tokens = parse_args(rest)
+        if not tokens or not tokens[0].strip():
+            return "[CmdParser] Usage: #read {filename}", []
+
+        raw_path = tokens[0].strip()
+        filepath = self._resolve_script_path(raw_path)
+
+        if not os.path.isfile(filepath):
+            return f"[CmdParser] #read error: File not found '{raw_path}'", []
+
+        try:
+            with open(filepath, "r", encoding="utf-8") as handle:
+                content = handle.read()
+        except OSError as exc:
+            return f"[CmdParser] #read error: {exc}", []
+
+        commands = self._extract_file_commands(content)
+        if not commands:
+            return f"[CmdParser] No commands found in '{os.path.basename(filepath)}'.", []
+
+        # Run at depth + 1 so individual #var/#alias/#trigger calls stay quiet
+        # while still registering and saving into .istar files
+        feedback_list, server_cmds = self._run_block(commands, depth + 1, locals_map)
+
+        summary = (
+            f"[CmdParser] Read {len(commands)} command(s) "
+            f"from '{os.path.basename(filepath)}'."
+        )
+        feedback_list.append(summary)
+        return "\n".join(feedback_list), server_cmds
+
 
     def _handle_math(
         self,
