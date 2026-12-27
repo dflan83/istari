@@ -84,6 +84,22 @@ HELP_ENTRIES: tuple[HelpEntry, ...] = (
             "Examples: #help  |  #help link  |  #help %roomfind"
         ),
     ),
+    HelpEntry(
+        name="read",
+        category="Scripting",
+        syntax="#read {filename}",
+        summary="Load and execute Istari script commands from a local file.",
+        details=(
+            "Reads a script file once, ignoring blank lines and // or #nop comments,\n"
+            "and executes every command (supporting multi-line braced blocks).\n"
+            "Resolves relative paths against the active MUD's scripts/ folder, the\n"
+            "MUD profile directory, or the current working folder.\n"
+            "Examples:\n"
+            "  #read {dale.istar}\n"
+            "  #read {combat.txt}"
+        ),
+        related=("class", "alias", "trigger", "var", "timer"),
+    ), 
     # --- Scripting: Aliases, Triggers & Classes ---
     HelpEntry(
         name="alias",
@@ -111,17 +127,18 @@ HELP_ENTRIES: tuple[HelpEntry, ...] = (
     HelpEntry(
         name="timer",
         category="Scripting",
-        syntax="#timer [{name} [{command} {seconds}] [class] [oneshot]]  |  #timer {name} {pause|resume|reset}",
+        syntax="#timer [{name} [{command} {seconds} | {seconds} {command}] [class] [oneshot]]  |  #timer {name} {pause|resume|reset}",
         summary="List, inspect, create, or control a repeating or one-shot timer.",
         details=(
             "Runs {command} every {seconds} (supports decimals down to 0.1s; up to 200 timers).\n"
-            "Persists in timers.istar under its class (unless marked oneshot).\n"
+            "Accepts either {command} {seconds} or {seconds} {command}, and [class]/[oneshot]\n"
+            "in either trailing slot. Persists in timers.istar unless marked oneshot.\n"
             "  #timer                                 List all timers and remaining time.\n"
             "  #timer {name}                          Inspect timer {name}.\n"
             "  #timer {name} {pause|resume|reset}     Pause, resume, or reset a timer.\n"
             "  #timer {keepalive} {look} {60}         Run 'look' every 60 seconds.\n"
             "  #timer {heal} {cast cure} {2.5} {combat} Schedule in 'combat' class.\n"
-            "  #timer {warn} {#echo {Ready!}} {10} {always} {1} One-shot timer."
+            "  #timer {warn} {10} {#echo {Ready!}} {oneshot} {combat} One-shot timer."
         ),
         related=("untimer", "tickoff", "tickon", "alias", "class"),
     ),
