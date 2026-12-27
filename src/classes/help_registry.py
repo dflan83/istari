@@ -744,8 +744,9 @@ _CATEGORY_ORDER: tuple[str, ...] = (
     "System Vars & Funcs",
 )
 
-
 class HelpManager:
+    _TOPIC_DIVIDER: str = "_" * 60
+
     def __init__(self, entries: tuple[HelpEntry, ...] = HELP_ENTRIES):
         self._entries: list[HelpEntry] = list(entries)
         self._index: dict[str, HelpEntry] = {}
@@ -803,6 +804,7 @@ class HelpManager:
 
         title = self._display_name(entry.name)
         parts: list[str] = [
+            f"{self._TOPIC_DIVIDER}\n",
             f"[Help: {title}] ({entry.category})\n",
             f"Syntax:  {entry.syntax}\n",
         ]
@@ -831,6 +833,7 @@ class HelpManager:
                         hint=f"#help {target}",
                     )
                 )
+        text += f"\n{self._TOPIC_DIVIDER}"
         return text, links
 
     @staticmethod
@@ -872,6 +875,7 @@ class HelpManager:
 
         title = self._display_name(entry.name)
         out: list[str] = [
+            self._TOPIC_DIVIDER,
             f"[Help: {title}] ({entry.category})",
             f"Syntax:  {entry.syntax}",
         ]
@@ -883,6 +887,7 @@ class HelpManager:
         if entry.related:
             rel_str = ", ".join(self._display_name(r) for r in entry.related)
             out.append(f"\nRelated: {rel_str}")
+        out.append(self._TOPIC_DIVIDER)
         return "\n".join(out)
 
     def handle_command(self, line: str) -> tuple[bool, str]:
@@ -896,3 +901,4 @@ class HelpManager:
                 return True, self.format_overview()
             return True, self.format_topic(tokens[0])
         return False, ""
+
