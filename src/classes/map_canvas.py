@@ -1,3 +1,4 @@
+import math
 from collections.abc import Callable
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 from PySide6.QtCore import QEasingCurve, QPointF, QRectF, Qt, QVariantAnimation
@@ -40,7 +41,7 @@ class MapCanvas(QGraphicsView):
         )
         self._brush_selected = QBrush(QColor("#1E3A5F"))
         self._pen_recording = QPen(QColor("#F85149"), 2.1)
-        self._brush_recording = QBrush(QColor("#3D1F24"))        
+        self._brush_recording = QBrush(QColor("#3D1F24"))
         self._scene = QGraphicsScene(self)
         self.setScene(self._scene)
         self.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -98,8 +99,6 @@ class MapCanvas(QGraphicsView):
         half = self.ROOM_SIZE / 2.0
         scale = half / max(abs(dx), abs(dy))
         return x1 + dx * scale, y1 + dy * scale
-
-
     def _get_custom_brush(self, color_str: str) -> QBrush | None:
         if not color_str:
             return None
@@ -139,7 +138,6 @@ class MapCanvas(QGraphicsView):
             return self._pen_path, self._brush_path, 5.0
         return (custom_pen or self._pen_normal), (custom_brush or self._brush_normal), 0.0
 
-
     def _apply_room_style(self, obj_id: int) -> None:
         rect = self._room_items.get(obj_id)
         if rect is None:
@@ -154,6 +152,7 @@ class MapCanvas(QGraphicsView):
         self._selected_room_ids.clear()
         for oid in old_ids:
             self._apply_room_style(oid)
+
     def set_path_highlight(self, path_room_ids: set[int] | None) -> None:
         """Update path highlight styling in-place without rebuilding the scene."""
         new_ids = set(path_room_ids) if path_room_ids else set()
@@ -170,7 +169,6 @@ class MapCanvas(QGraphicsView):
         self._recording_room_ids = new_ids
         for obj_id in changed:
             self._apply_room_style(obj_id)
-
 
     def move_active_marker(
         self,
@@ -219,7 +217,7 @@ class MapCanvas(QGraphicsView):
         if center_on_active:
             self.smooth_center_on(cx, cy, animate=True)
         return True
-
+    
     def add_room_incremental(
         self,
         obj_id: int,
@@ -317,6 +315,46 @@ class MapCanvas(QGraphicsView):
         if not stub_path.isEmpty():
             self._scene.addPath(stub_path, stub_pen)
         return True
+
+    def _add_oneway_arrow(
+        self,
+        sx: float,
+        sy: float,
+        ex_x: float,
+        ex_y: float,
+        is_cross_zone: bool = False,
+    ) -> None:
+        """Draw a muted purple one-way exit shaft and directional arrowhead pointing to (ex_x, ex_y)."""
+        dx = ex_x - sx
+        dy = ex_y - sy
+        length = math.hypot(dx, dy)
+        if length < 1e-3:
+            return
+        ux, uy = dx / length, dy / length
+        px, py = -uy, ux
+
+        head_len = min(7.5, length * 0.48)
+        head_half_w = 4.2
+        base_x = ex_x - ux * head_len
+        base_y = ex_y - uy * head_len
+
+        oneway_fill = QColor("#6E568A")
+        shaft_pen = QPen(oneway_fill, 2.0)
+        self._scene.addLine(sx, sy, base_x, base_y, shaft_pen)
+
+        poly = QPolygonF(
+            [
+                QPointF(ex_x, ex_y),
+                QPointF(base_x + px * head_half_w, base_y + py * head_half_w),
+                QPointF(base_x - px * head_half_w, base_y - py * head_half_w),
+            ]
+        )
+        border_color = QColor("#4A7FB5") if is_cross_zone else QColor("#9D8BB5")
+        head_pen = QPen(border_color, 1.0 if is_cross_zone else 0.7)
+        head_pen.setJoinStyle(Qt.PenJoinStyle.MiterJoin)
+        head_brush = QBrush(oneway_fill)
+        head_item = self._scene.addPolygon(poly, head_pen, head_brush)
+        head_item.setZValue(4)
 
 
     def _add_vertical_indicator(
@@ -452,6 +490,7 @@ class MapCanvas(QGraphicsView):
                     event.accept()
                     return
         super().mouseDoubleClickEvent(event)
+
     def keyPressEvent(self, event) -> None:
         if event.key() == Qt.Key.Key_Escape and (
             self._selected_room_ids or self._marquee_rect is not None
@@ -476,7 +515,6 @@ class MapCanvas(QGraphicsView):
         self._drag_room_id = None
         self._drag_start_grid = None
         self.unsetCursor()
-
     def mouseMoveEvent(self, event) -> None:
         scene_pos = self.mapToScene(event.position().toPoint())
         if self._marquee_start is not None and self._marquee_rect is not None:
@@ -711,11 +749,13 @@ class MapCanvas(QGraphicsView):
 
         half = self.ROOM_SIZE / 2.0
         centers: dict[int, tuple[float, float]] = {}
+        room_zones: dict[int, int] = {}
         for room in rooms:
             obj_id = int(room["ObjID"])
             cx = int(room["X"]) * self.GRID_STEP
             cy = -int(room["Y"]) * self.GRID_STEP
             centers[obj_id] = (cx, cy)
+            room_zones[obj_id] = int(room["ZoneID"])
 
         xs = [pt[0] for pt in centers.values()]
         ys = [pt[1] for pt in centers.values()]
@@ -738,6 +778,7 @@ class MapCanvas(QGraphicsView):
         exit_path = QPainterPath()
         stub_path = QPainterPath()
         drawn_pairs: set[tuple[int, int]] = set()
+        drawn_directed: set[tuple[int, int]] = set()
 
         for ex in exits:
             from_id = int(ex["FromID"])
@@ -749,21 +790,37 @@ class MapCanvas(QGraphicsView):
                 vertical_exits.setdefault(from_id, {})[direction] = ex
                 continue
 
-            x1, y1 = centers[from_id]
+            keys = ex.keys() if hasattr(ex, "keys") else ()
+            is_two_way = bool(ex["IsTwoWay"]) if "IsTwoWay" in keys else True
+            dest_zone = ex["DestZoneID"] if "DestZoneID" in keys else None
             to_id = ex["ToID"]
+            is_cross_zone = (
+                to_id is not None
+                and dest_zone is not None
+                and int(dest_zone) != room_zones.get(from_id)
+            )
+
+            x1, y1 = centers[from_id]
             if to_id is not None:
                 to_int = int(to_id)
                 if to_int in centers:
-                    pair = (from_id, to_int) if from_id < to_int else (to_int, from_id)
-                    if pair not in drawn_pairs:
-                        drawn_pairs.add(pair)
-                        x2, y2 = centers[to_int]
-                        sx, sy = self._clip_to_room_edge(x1, y1, x2, y2)
-                        ex_x, ex_y = self._clip_to_room_edge(x2, y2, x1, y1)
-                        exit_path.moveTo(sx, sy)
-                        exit_path.lineTo(ex_x, ex_y)
+                    x2, y2 = centers[to_int]
+                    sx, sy = self._clip_to_room_edge(x1, y1, x2, y2)
+                    ex_x, ex_y = self._clip_to_room_edge(x2, y2, x1, y1)
+                    if is_two_way:
+                        pair = (from_id, to_int) if from_id < to_int else (to_int, from_id)
+                        if pair not in drawn_pairs:
+                            drawn_pairs.add(pair)
+                            exit_path.moveTo(sx, sy)
+                            exit_path.lineTo(ex_x, ex_y)
+                    else:
+                        edge_key = (from_id, to_int)
+                        if edge_key not in drawn_directed:
+                            drawn_directed.add(edge_key)
+                            self._add_oneway_arrow(
+                                sx, sy, ex_x, ex_y, is_cross_zone=is_cross_zone
+                            )
                     continue
-
 
             if direction is None or direction not in DIR_OFFSETS:
                 continue
@@ -772,11 +829,16 @@ class MapCanvas(QGraphicsView):
             if to_id is not None:
                 sx, sy = x1 + dx * half, y1 + dy * half
                 tx, ty = sx + dx * gap, sy + dy * gap
-                grad = QLinearGradient(sx, sy, tx, ty)
-                grad.setColorAt(0.0, QColor("#58A6FF"))
-                grad.setColorAt(0.4, QColor(88, 166, 255, 190))
-                grad.setColorAt(1.0, QColor(88, 166, 255, 25))
-                self._scene.addLine(sx, sy, tx, ty, QPen(QBrush(grad), 2.5))
+                if not is_two_way:
+                    self._add_oneway_arrow(
+                        sx, sy, tx, ty, is_cross_zone=is_cross_zone
+                    )
+                else:
+                    grad = QLinearGradient(sx, sy, tx, ty)
+                    grad.setColorAt(0.0, QColor("#58A6FF"))
+                    grad.setColorAt(0.4, QColor(88, 166, 255, 190))
+                    grad.setColorAt(1.0, QColor(88, 166, 255, 25))
+                    self._scene.addLine(sx, sy, tx, ty, QPen(QBrush(grad), 2.5))
             else:
                 stub_path.moveTo(x1 + dx * half, y1 + dy * half)
                 stub_path.lineTo(x1 + dx * tip_dist, y1 + dy * tip_dist)
@@ -786,7 +848,6 @@ class MapCanvas(QGraphicsView):
         if not stub_path.isEmpty():
             self._scene.addPath(stub_path, stub_pen)
 
-        highlighted = self._path_room_ids
         for room in rooms:
             obj_id = int(room["ObjID"])
             room_zone_id = int(room["ZoneID"])
@@ -846,3 +907,4 @@ class MapCanvas(QGraphicsView):
                 self._player_marker.setZValue(10)
                 if center_on_active:
                     self.smooth_center_on(cx, cy, animate=True)
+        
