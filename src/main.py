@@ -45,6 +45,7 @@ from src.classes.cmdparser import CmdParser
 from src.classes.history import HistoryLineEdit
 from src.classes.telnet import MudThread
 from src.classes.paths import PathManager
+from src.classes.spellbook import SpellbookDialog
 from src.classes.theme import DARK_SLATE, THEMES, Theme
 from src.classes.timers import TimerManager
 from src.classes.trigger import TriggerManager
@@ -259,6 +260,7 @@ class MudClient(QMainWindow):
         self.theme = theme
         self.profile_name = profile_name
         self.mud_thread: MudThread | None = None
+        self.spellbook_dialog: SpellbookDialog | None = None
         self.clear_on_send = False
         self.buffer_lines = 1000
         self.room_short: str = ""
@@ -438,6 +440,10 @@ class MudClient(QMainWindow):
 
         self.menuButton.setMenu(mainMenu)
 
+        self.spellbookButton = QPushButton("Spellbook", self)
+        self.spellbookButton.setObjectName("spellbookButton")
+        self.spellbookButton.clicked.connect(self.openSpellbook)
+
         self.autoMapButton = QPushButton("AutoMap", self)
         self.autoMapButton.setObjectName("autoMapButton")
         self.autoMapButton.setCheckable(True)
@@ -453,6 +459,7 @@ class MudClient(QMainWindow):
         topBar = QHBoxLayout()
         topBar.setContentsMargins(6, 4, 6, 4)
         topBar.addWidget(self.menuButton)
+        topBar.addWidget(self.spellbookButton)
         topBar.addWidget(self.autoMapButton)
         topBar.addStretch(1)
         topBar.addWidget(self.titleLabel)
@@ -669,6 +676,34 @@ class MudClient(QMainWindow):
 
         if self.classes.state_file is not None:
             Cleanup(profile_dir=self.classes.state_file.parent).prune_empty_folders()
+
+    def openSpellbook(self):
+        if self.spellbook_dialog is not None and self.spellbook_dialog.isVisible():
+            self.spellbook_dialog.refresh_all()
+            self.spellbook_dialog.raise_()
+            self.spellbook_dialog.activateWindow()
+            return
+
+        map_db = (
+            self.autoMapPanel.map_db
+            if hasattr(self, "autoMapPanel")
+            else None
+        )
+        dlg = SpellbookDialog(
+            classes=self.classes,
+            triggers=self.triggers,
+            aliases=self.aliases,
+            variables=self.variables,
+            timers=self.timers,
+            cmd_parser=self.cmd_parser,
+            map_db=map_db,
+            profile_name=self.profile_name,
+            theme=self.theme,
+            parent=self,
+        )
+        self.spellbook_dialog = dlg
+        dlg.show()
+
             
     def is_connected(self) -> bool:
         return self.mud_thread is not None and self.mud_thread.isRunning()
@@ -797,6 +832,8 @@ class MudClient(QMainWindow):
         self.ansi.set_theme(theme)
         self.setStyleSheet(theme.stylesheet())
         self.autoMapPanel.apply_theme(theme)
+        if self.spellbook_dialog is not None:
+            self.spellbook_dialog.apply_theme(theme)
 
     def showCommandHelp(self):
         self._echoHelp("#help")
