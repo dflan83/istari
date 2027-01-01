@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from src.classes.classes import ClassManager
+from src.classes.classes import ClassManager, normalize_class_path
 from src.classes.map_canvas import MapCanvas
 from src.classes.map_colors import lookup_terrain_color
 from src.classes.map_commands import MapCommandHandler
@@ -214,8 +214,19 @@ class AutoMapPanel(QWidget):
             return
         rev = self.map_db.revision
         if rev != self._script_cache_rev:
-            self._zone_scripts, self._room_scripts = self.map_db.get_script_bindings()
+            raw_z, raw_r = self.map_db.get_script_bindings()
+            self._zone_scripts = {
+                zid: normalize_class_path(cls)
+                for zid, cls in raw_z.items()
+                if cls.strip()
+            }
+            self._room_scripts = {
+                oid: normalize_class_path(cls)
+                for oid, cls in raw_r.items()
+                if cls.strip()
+            }
             self._script_cache_rev = rev
+
 
     def _clear_location_scripts(self) -> None:
         if self.class_manager is not None:

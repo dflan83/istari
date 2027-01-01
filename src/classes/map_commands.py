@@ -396,7 +396,9 @@ class MapCommandHandler:
                     return True, norm_or_err
                 raw_cls = norm_or_err
                 if self.panel.class_manager is not None:
-                    self.panel.class_manager.ensure_exists(raw_cls)
+                    self.panel.class_manager.set_enabled(
+                        raw_cls, False, create=True, startup="disable", persist=True
+                    )
             db.set_room_script_class(cur_id, raw_cls)
             self.panel.sync_location_scripts()
             self.panel._load_room_editor(cur_id)
@@ -420,7 +422,9 @@ class MapCommandHandler:
                     return True, norm_or_err
                 raw_cls = norm_or_err
                 if self.panel.class_manager is not None:
-                    self.panel.class_manager.ensure_exists(raw_cls)
+                    self.panel.class_manager.set_enabled(
+                        raw_cls, False, create=True, startup="disable", persist=True
+                    )
             db.set_zone_script_class(zid, raw_cls)
             self.panel.sync_location_scripts()
             return True, f"[Map] Zone '{zname}' (#{zid}) script class set to '{raw_cls}'."

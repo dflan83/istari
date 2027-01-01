@@ -333,6 +333,16 @@ class SpellbookDialog(QDialog):
         self._build_ui()
         self.apply_theme(self.theme)
         self.refresh_all()
+        self.classes.add_change_listener(self._on_external_class_change)
+
+    def _on_external_class_change(self):
+        if not self._syncing_tree and self.isVisible():
+            self.refresh_all()
+
+    def closeEvent(self, event):
+        self.classes.remove_change_listener(self._on_external_class_change)
+        super().closeEvent(event)
+
 
     def _build_ui(self):
         root_layout = QVBoxLayout(self)
@@ -1039,7 +1049,11 @@ QSplitter::handle {{
         menu.exec(self.classTree.viewport().mapToGlobal(pos))
 
     def _toggle_class_live_state(self, path: str, enabled: bool):
-        self.classes.set_enabled(path, enabled, create=False, persist=True)
+        self._syncing_tree = True
+        try:
+            self.classes.set_enabled(path, enabled, create=False, persist=True)
+        finally:
+            self._syncing_tree = False
         self._populate_class_tree()
         self._populate_table()
         self.scriptChanged.emit()
