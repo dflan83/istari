@@ -180,7 +180,7 @@ class MapCanvas(QGraphicsView):
         """Fast-path marker move on the already-rendered level without rebuilding scene."""
         if self._window_center is not None:
             wx, wy = self._window_center
-            if abs(grid_x - wx) > 30 or abs(grid_y - wy) > 14:
+            if abs(grid_x - wx) > 14 or abs(grid_y - wy) > 14:
                 return False
 
         new_rect = self._room_items.get(new_active_id)

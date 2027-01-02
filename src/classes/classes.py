@@ -110,6 +110,7 @@ class ClassManager:
         }
         self._on_unclass: list[ClassItemHook] = []
         self._on_delclass: list[ClassItemHook] = []
+        self._on_change: list[Callable[[], None]] = []
         if self.state_file is not None:
             self.load()
 
@@ -122,6 +123,18 @@ class ClassManager:
         self._on_unclass.append(on_unclass)
         self._on_delclass.append(on_delclass)
 
+    def add_change_listener(self, fn: Callable[[], None]) -> None:
+        if fn not in self._on_change:
+            self._on_change.append(fn)
+
+    def remove_change_listener(self, fn: Callable[[], None]) -> None:
+        if fn in self._on_change:
+            self._on_change.remove(fn)
+
+    def _notify_changed(self) -> None:
+        for fn in list(self._on_change):
+            fn()
+
     def ensure_exists(self, group: str, *, persist: bool = True) -> str:
         """Register `group` and its parent folders if not already known."""
         norm = normalize_class_path(group)
@@ -130,9 +143,12 @@ class ClassManager:
             if anc not in self._classes:
                 self._classes[anc] = ClassEntry(path=anc, enabled=True)
                 changed = True
-        if changed and persist:
-            self.save()
+        if changed:
+            if persist:
+                self.save()
+            self._notify_changed()
         return norm
+
 
     def is_enabled(self, group: str) -> bool:
         """Return True only if `group` and every ancestor folder are enabled."""
@@ -167,9 +183,11 @@ class ClassManager:
         if persist:
             self.save()
 
+        self._notify_changed()
         verb = "Enabled" if enabled else "Disabled"
         suffix = f" (startup: {entry.startup})" if entry.startup else ""
         return True, f"[Class] {verb}: {norm}{suffix}"
+
 
     def load(self):
         if self.state_file is None or not self.state_file.is_file():

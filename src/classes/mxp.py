@@ -30,6 +30,30 @@ _EXIT_TYPES: dict[str, str] = {
     "YY": "land",
 }
 
+_KNOWN_MXP_TAGS: frozenset[str] = frozenset({
+    "A",
+    "B",
+    "I",
+    "U",
+    "S",
+    "H",
+    "P",
+    "BR",
+    "NOBR",
+    "C",
+    "COLOR",
+    "FONT",
+    "SEND",
+    "EXPIRE",
+    "GAUGE",
+    "STAT",
+    "VAR",
+    "VERSION",
+    "SUPPORT",
+    "Z",
+    *_EXIT_TYPES.keys(),
+})
+
 _ANSI_STRIP_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 
 
@@ -48,6 +72,8 @@ class MxpEvent:
     kind: str  # "color", "send_start", "send_end", "expire", "define", "entity", "gauge", "tag"
     tag: str
     attrs: dict[str, str]
+
+
 def _extract_positional(attr_str: str) -> list[str]:
     values: list[str] = []
     for m in _POS_TOKEN_RE.finditer(attr_str):
@@ -77,8 +103,6 @@ def _find_tag_end(data: str, start: int) -> int:
             return i
         i += 1
     return -1
-
-
 def _unescape_preserving_links(
     raw: str, links: list[MxpLink]
 ) -> tuple[str, list[MxpLink]]:
@@ -133,6 +157,8 @@ def _unescape_preserving_links(
         if vis_map.get(lk.end, 0) > vis_map.get(lk.start, 0)
     ]
     return "".join(plain_parts), adjusted
+
+
 class MxpParser:
     def __init__(self, send_raw: Callable[[bytes], None]):
         self.send_raw = send_raw
@@ -149,6 +175,29 @@ class MxpParser:
         self.entities: dict[str, str] = {}
         self.gauges: dict[str, dict[str, str]] = {}
 
+    def _is_known_tag_prefix(self, snippet: str) -> bool | None:
+        """
+        Return True if snippet (starting at '<') begins a known MXP or defined element tag,
+        False if it is plain text, or None if more bytes are needed across a packet split.
+        """
+        j = 1
+        if j < len(snippet) and snippet[j] == "/":
+            j += 1
+        if j >= len(snippet):
+            return None
+        if snippet[j] == "!":
+            return True
+        end_name = j
+        while end_name < len(snippet) and (
+            snippet[end_name].isalnum() or snippet[end_name] in "_-"
+        ):
+            end_name += 1
+        if end_name == j:
+            return False
+        if end_name == len(snippet):
+            return None
+        name = snippet[j:end_name].upper()
+        return name in _KNOWN_MXP_TAGS or name in self.elements
     def feed(self, text: str) -> tuple[str, list[MxpEvent]]:
         plain, events, _links = self.feed_with_links(text)
         return plain, events
@@ -231,37 +280,48 @@ class MxpParser:
                 i += 1
                 continue
 
-            if ch == "<" and self._mode in (0, 1) or (self._in_room_short and data[i : i + 4].lower() == "</z"):
-                close = _find_tag_end(data, i + 1)
-                if close == -1:
+            if ch == "<":
+                known = self._is_known_tag_prefix(data[i : i + 32])
+                if known is None:
                     self._buf = data[i:]
                     break
-                raw_tag = data[i + 1 : close].strip()
-                if self._temp_secure:
-                    self._temp_secure = False
-                    self._mode = self._default_mode
-                ev = self._handle_tag(raw_tag)
-                if ev is not None:
-                    events.append(ev)
-                    if ev.kind == "send_start":
-                        _flush_link()
-                        is_url = ev.tag == "A"
-                        self._active_link = {
-                            "start": out_len,
-                            "out_idx": len(out),
-                            "href": ev.attrs.get("HREF", ""),
-                            "hint": ev.attrs.get("HINT", ""),
-                            "prompt": "PROMPT" in ev.attrs,
-                            "is_url": is_url,
-                        }
-                    elif ev.kind in ("send_end", "room_short"):
-                        _flush_link()
-                i = close + 1
-                if raw_tag.lower().startswith(("!el ", "!element ")):
-                    tail = re.match(r"'\s*(?:att='[^']*'\s*)?>", data[i:])
-                    if tail:
-                        i += tail.end()
-                continue
+                if self._mode in (0, 1) or known:
+                    close = _find_tag_end(data, i + 1)
+                    if close == -1:
+                        if len(data) - i > 512:
+                            out.append(ch)
+                            out_len += 1
+                            i += 1
+                            continue
+                        self._buf = data[i:]
+                        break
+
+                    raw_tag = data[i + 1 : close].strip()
+                    if self._temp_secure:
+                        self._temp_secure = False
+                        self._mode = self._default_mode
+                    ev = self._handle_tag(raw_tag)
+                    if ev is not None:
+                        events.append(ev)
+                        if ev.kind == "send_start":
+                            _flush_link()
+                            is_url = ev.tag == "A"
+                            self._active_link = {
+                                "start": out_len,
+                                "out_idx": len(out),
+                                "href": ev.attrs.get("HREF", ""),
+                                "hint": ev.attrs.get("HINT", ""),
+                                "prompt": "PROMPT" in ev.attrs,
+                                "is_url": is_url,
+                            }
+                        elif ev.kind in ("send_end", "room_short"):
+                            _flush_link()
+                    i = close + 1
+                    if raw_tag.lower().startswith(("!el ", "!element ")):
+                        tail = re.match(r"'\s*(?:att='[^']*'\s*)?>", data[i:])
+                        if tail:
+                            i += tail.end()
+                    continue
 
             out.append(ch)
             out_len += 1
@@ -276,6 +336,7 @@ class MxpParser:
         else:
             plain = html.unescape(raw_joined) if self._mode in (0, 1) else raw_joined
         return plain, events, links
+
     def _apply_mode(self, code: int):
         if code in (0, 1, 2):
             self._mode = code
@@ -336,7 +397,6 @@ class MxpParser:
                 else (m.group(3) if m.group(3) is not None else (m.group(4) or ""))
             )
             attrs[m.group(1).upper()] = html.unescape(val)
-
         if tag == "VERSION" and not closing:
             reply = "\x1b[1z<VERSION MXP=1.0 CLIENT=Istari VERSION=0.1 REGISTERED=no>\r\n"
             self.send_raw(reply.encode("utf-8"))
@@ -420,7 +480,9 @@ class MxpParser:
                 )
             return None
 
-        if tag in _EXIT_TYPES and not closing:
+        if tag in _EXIT_TYPES:
+            if closing:
+                return MxpEvent(kind="send_end", tag=tag, attrs={})
             if self._in_room_short:
                 self._in_room_short = False
                 self.room_short = (
